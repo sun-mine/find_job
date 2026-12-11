@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>登录 · 互联网招聘</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css') }}">
+    <script src="{{ url_for('static', filename='login.js') }}" defer></script>
+</head>
+<body class="login-body">
+    <header class="login-nav">
+        <a class="login-brand" href="{{ url_for('index') }}">互联网招聘</a>
+        <a class="button button-secondary" href="{{ url_for('index') }}">返回岗位</a>
+    </header>
+
+    <main class="login-main">
+        <section class="login-card" aria-labelledby="login-title">
+            <h1 id="login-title">账号登录</h1>
+            {% if error %}
+            <p class="login-error" id="login-error" role="alert">{{ error }}</p>
+            {% endif %}
+            {% if csrf_token %}
+            <form class="login-form" method="post" action="{{ url_for('auth.login') }}"
+                  {% if error %}aria-describedby="login-error"{% endif %}>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label class="filter">
+                    <span>用户名</span>
+                    <input name="username" type="text" value="{{ username }}" autocomplete="username"
+                           autocapitalize="none" maxlength="50" required>
+                </label>
+                <div class="filter">
+                    <label for="login-password">密码</label>
+                    <div class="password-field">
+                        <input id="login-password" name="password" type="password" autocomplete="current-password"
+                               maxlength="128" required>
+                        <button class="password-toggle" type="button" aria-controls="login-password" hidden>显示</button>
+                    </div>
+                </div>
+                <button class="button button-primary" type="submit">登录</button>
+            </form>
+            <p class="login-help">没有账号？请联系管理员开通。</p>
+            {% endif %}
+        </section>
+    </main>
+</body>
+</html>

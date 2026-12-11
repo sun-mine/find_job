@@ -1,0 +1,33 @@
+name: find-job
+
+services:
+  web:
+    image: find-job-web:latest
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    network_mode: host
+    environment:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+    volumes:
+      - type: bind
+        source: ./.env
+        target: /srv/find-job/app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=3).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    restart: unless-stopped

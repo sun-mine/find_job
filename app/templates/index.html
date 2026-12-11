@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>互联网招聘</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css') }}">
+    <script src="{{ url_for('static', filename='jobs.js') }}" defer></script>
+</head>
+<body data-jobs-url="{{ url_for('jobs') }}" data-companies-url="{{ url_for('companies') }}">
+    <main class="page">
+        <header class="page-heading">
+            <div class="page-heading-row">
+                <h1>互联网招聘</h1>
+                {% if signed_in %}
+                <form class="account-actions" method="post" action="{{ url_for('auth.logout') }}">
+                    <span class="account-name">{{ session['username'] }}</span>
+                    <input type="hidden" name="csrf_token" value="{{ session['csrf_token'] }}">
+                    <button class="button button-secondary" type="submit">退出登录</button>
+                </form>
+                {% else %}
+                <a class="button button-secondary" href="{{ url_for('auth.login') }}">登录</a>
+                {% endif %}
+            </div>
+            <p>查找中国大陆的技术岗，覆盖实习、校招和社招。</p>
+        </header>
+
+        <form id="job-filters" class="filters" role="search" aria-label="筛选岗位">
+            <label class="filter">
+                <span>关键词</span>
+                <input name="q" type="search" placeholder="搜索岗位或公司" maxlength="80">
+            </label>
+            <label class="filter">
+                <span>招聘类型</span>
+                <select name="type">
+                    <option value="">全部类型</option>
+                    {% for value, label in recruitment_types.items() %}
+                    <option value="{{ value }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label class="filter">
+                <span>公司</span>
+                <select name="company" id="company-filter">
+                    <option value="">全部公司</option>
+                </select>
+            </label>
+            <label class="filter">
+                <span>工作地点</span>
+                <input name="city" type="search" placeholder="例如 北京" maxlength="80">
+            </label>
+            <button class="button button-primary" type="submit">搜索</button>
+            <div class="popular-cities" role="group" aria-label="热门城市">
+                <span>热门城市</span>
+                {% for city in popular_cities %}
+                <button class="city-chip" type="button" data-city="{{ city }}" aria-pressed="false">{{ city }}</button>
+                {% endfor %}
+            </div>
+        </form>
+
+        <section class="results" aria-label="岗位列表">
+            <div class="results-header">
+                <p id="job-status" role="status">正在加载岗位…</p>
+                <button id="retry-jobs" class="button button-secondary" type="button" hidden>重新加载</button>
+            </div>
+            <ul id="job-list" class="job-list" aria-busy="true"></ul>
+            <nav id="pagination" class="pagination" aria-label="分页" hidden>
+                <button id="previous-page" class="button button-secondary" type="button">上一页</button>
+                <span id="page-number"></span>
+                <button id="next-page" class="button button-secondary" type="button">下一页</button>
+            </nav>
+        </section>
+        <noscript>请启用 JavaScript 以加载岗位。</noscript>
+    </main>
+
+    <template id="job-row">
+        <li class="job-row">
+            <div class="job-info">
+                <h2 class="job-title"></h2>
+                <p class="job-meta"></p>
+            </div>
+            <button class="button button-secondary job-detail-button" type="button">查看详情</button>
+        </li>
+    </template>
+
+    <dialog id="job-dialog" aria-labelledby="detail-title">
+        <header class="dialog-header">
+            <div>
+                <h2 id="detail-title">岗位详情</h2>
+                <p id="detail-meta" class="job-meta"></p>
+            </div>
+            <form method="dialog">
+                <button class="button button-secondary" type="submit" autofocus>关闭</button>
+            </form>
+        </header>
+        <div class="dialog-content">
+            <p id="detail-status" role="status"></p>
+            <section id="responsibilities-section" hidden>
+                <h3>岗位职责</h3>
+                <p id="responsibilities" class="job-description"></p>
+            </section>
+            <section id="requirements-section" hidden>
+                <h3>任职要求</h3>
+                <p id="requirements" class="job-description"></p>
+            </section>
+            <a id="official-job-link" class="button button-primary" target="_blank" rel="noopener noreferrer" hidden>前往招聘官网</a>
+        </div>
+    </dialog>
+</body>
+</html>
