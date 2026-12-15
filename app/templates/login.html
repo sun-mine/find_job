@@ -1,21 +1,23 @@
+{% from 'design.html' import icon, brand, scenery %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>登录 · 互联网招聘</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='daily2') }}">
     <script src="{{ url_for('static', filename='login.js') }}" defer></script>
 </head>
 <body class="login-body">
     <header class="login-nav">
-        <a class="login-brand" href="{{ url_for('index') }}">互联网招聘</a>
-        <a class="button button-secondary" href="{{ url_for('index') }}">返回岗位</a>
+        {{ brand() }}
     </header>
 
     <main class="login-main">
+        <div class="login-landscape">{{ scenery() }}</div>
         <section class="login-card" aria-labelledby="login-title">
             <h1 id="login-title">账号登录</h1>
+            <p class="intro">查看最新技术岗位，了解你的简历与岗位有多匹配。</p>
             {% if error %}
             <p class="login-error" id="login-error" role="alert">{{ error }}</p>
             {% endif %}
@@ -31,14 +33,13 @@
                 <div class="filter">
                     <label for="login-password">密码</label>
                     <div class="password-field">
-                        <input id="login-password" name="password" type="password" autocomplete="current-password"
-                               maxlength="128" required>
+                        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
                         <button class="password-toggle" type="button" aria-controls="login-password" hidden>显示</button>
                     </div>
                 </div>
                 <button class="button button-primary" type="submit">登录</button>
             </form>
-            <p class="login-help">没有账号？请联系管理员开通。</p>
+            <p class="login-help">还没有账号？ <a href="{{ url_for('auth.register') }}">立即注册</a></p>
             {% endif %}
         </section>
     </main>

@@ -15,16 +15,26 @@ CREATE TABLE IF NOT EXISTS recruitment_jobs (
     apply_url VARCHAR(1024) NOT NULL,
     responsibilities MEDIUMTEXT NOT NULL,
     requirements MEDIUMTEXT NOT NULL,
+    first_seen_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    missing_since DATE NULL,
+    closed_at TIMESTAMP NULL DEFAULT NULL,
+    skill_tags TEXT NULL,
+    requirement_tags TEXT NULL,
     last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     recruitment_type VARCHAR(12) NOT NULL DEFAULT 'unknown',
     job_category VARCHAR(24) NOT NULL DEFAULT '其他',
     city_cn VARCHAR(255) NULL DEFAULT NULL,
     PRIMARY KEY (source, source_job_id),
+    KEY ix_first_seen (first_seen_at),
     KEY ix_recruitment_job_filters (recruitment_type, job_category, city_cn(32))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 """
 
 METADATA_COLUMNS = {
+    "missing_since": "DATE NULL",
+    "closed_at": "TIMESTAMP NULL DEFAULT NULL",
+    "skill_tags": "TEXT NULL",
+    "requirement_tags": "TEXT NULL",
     "recruitment_type": "VARCHAR(12) NOT NULL DEFAULT 'unknown'",
     "job_category": "VARCHAR(24) NOT NULL DEFAULT '其他'",
     "city_cn": "VARCHAR(255) NULL DEFAULT NULL",
@@ -46,6 +56,16 @@ def ensure_job_schema(connection):
             if not columns:
                 cursor.execute(CREATE_TABLE)
                 return 0
+
+            # Historical rows have no reliable first observation time. Leave them NULL.
+            if "first_seen_at" not in columns:
+                cursor.execute("""
+                    ALTER TABLE recruitment_jobs ADD COLUMN first_seen_at TIMESTAMP NULL DEFAULT NULL,
+                    ADD INDEX ix_first_seen (first_seen_at)
+                """)
+            cursor.execute("SHOW COLUMNS FROM recruitment_jobs LIKE 'first_seen_at'")
+            if cursor.fetchone()[4] is None:
+                cursor.execute("ALTER TABLE recruitment_jobs MODIFY COLUMN first_seen_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP")
 
             changes = [f"ADD COLUMN {name} {definition}"
                        for name, definition in METADATA_COLUMNS.items() if name not in columns]

@@ -8,6 +8,15 @@
 !app/__init__.py
 !app/auth.py
 !app/db.py
+!app/resume.py
+!app/resume_parser.py
+!app/autofill.py
+!app/career.py
+!app/career_data.py
+!app/coaching.py
+!app/job_match.py
+!app/match_rules.py
+!app/match_llm.py
 !app/requirements.txt
 !app/templates/
 !app/templates/**

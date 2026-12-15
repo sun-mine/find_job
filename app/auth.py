@@ -5,19 +5,18 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 import click
-from flask import Blueprint, current_app, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
 from pymysql import MySQLError
 from pymysql.err import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .db import DatabaseConfigurationError, get_db
+from .db import DatabaseConfigurationError, create_account, get_db, is_superadmin
 
 
 auth = Blueprint("auth", __name__)
 LOCAL_ADDRESSES = {"127.0.0.1", "::1"}
 LOCAL_HOSTS = LOCAL_ADDRESSES | {"localhost"}
 USERNAME_LIMIT = 50
-PASSWORD_LIMIT = 128
 DUMMY_HASH = generate_password_hash(token_urlsafe())
 ATTEMPT_LIMIT = 12
 attempts_lock = Lock()
@@ -45,10 +44,10 @@ def login_client_address():
     return address
 
 
-def allow_login_attempt():
+def allow_attempt(operation="auth"):
     global attempts_window
 
-    address = login_client_address()
+    address = (operation, login_client_address())
     with attempts_lock:
         window = int(monotonic() // 60)
         if window != attempts_window:
@@ -84,7 +83,6 @@ def check_auth_request():
         return login_page("请通过 HTTPS 或本机 SSH 隧道登录。", 403, available=False)
     if not current_app.secret_key:
         return login_page("登录服务尚未配置，请联系管理员。", 503, available=False)
-    request.max_content_length = 8192
 
 
 @auth.after_request
@@ -104,9 +102,9 @@ def login():
         return login_page("表单已失效，请重新提交。", 400)
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
-    if not allow_login_attempt():
+    if not allow_attempt():
         return login_page("尝试次数过多，请稍后再试。", 429, username[:USERNAME_LIMIT])
-    if not (0 < len(username) <= USERNAME_LIMIT and 0 < len(password) <= PASSWORD_LIMIT):
+    if not (0 < len(username) <= USERNAME_LIMIT and password):
         return login_page("请输入有效的用户名和密码。", 400, username[:USERNAME_LIMIT])
 
     with get_db().cursor() as cursor:
@@ -120,9 +118,13 @@ def login():
     if not user or not password_matches:
         return login_page("用户名或密码不正确。", 401, username)
 
+    return start_session(user["id"], user["username"])
+
+
+def start_session(user_id, username):
     session.clear()
     session.permanent = True
-    session.update(user_id=user["id"], username=user["username"], csrf_token=token_urlsafe(32))
+    session.update(user_id=user_id, username=username, csrf_token=token_urlsafe(32))
     return redirect(url_for("index"), code=303)
 
 
@@ -134,6 +136,66 @@ def logout():
     return redirect(url_for("index"), code=303)
 
 
+def new_account_error(username, password):
+    if not 0 < len(username) <= USERNAME_LIMIT:
+        return f"用户名长度须为 1 至 {USERNAME_LIMIT} 个字符。"
+    if not password:
+        return "请输入密码。"
+    return None
+
+
+def account_page(error=None, status=200, username=""):
+    return render_template(
+        "admin.html", registering=request.endpoint == "auth.register", error=error, username=username,
+        username_limit=USERNAME_LIMIT,
+    ), status
+
+
+@auth.route("/admin", methods=["GET", "POST"])
+def admin():
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login"))
+    if not is_superadmin(user_id):
+        abort(403, "此页面仅向超级管理员开放。")
+    return account_form()
+
+
+@auth.route("/register", methods=["GET", "POST"])
+def register():
+    if session.get("user_id"):
+        return redirect(url_for("index"))
+    if not session.get("csrf_token"):
+        session["csrf_token"] = token_urlsafe(32)
+    return account_form(registering=True)
+
+
+def account_form(*, registering=False):
+    if request.method == "GET":
+        return account_page()
+    if not csrf_valid():
+        return account_page("表单已失效，请重新提交。", 400)
+
+    if registering and not allow_attempt():
+        return account_page("尝试次数过多，请稍后再试。", 429)
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    error = new_account_error(username, password)
+    if error:
+        return account_page(error, 400, username[:USERNAME_LIMIT])
+    if password != request.form.get("password_confirmation"):
+        return account_page("两次输入的密码不一致。", 400, username)
+    try:
+        user_id = create_account(username, generate_password_hash(password))
+    except IntegrityError as error:
+        if error.args[0] == 1062:
+            return account_page("该用户名已存在。", 409, username)
+        raise
+    if registering:
+        return start_session(user_id, username)
+    return redirect(url_for("auth.admin", created=1), code=303)
+
+
 @auth.errorhandler(DatabaseConfigurationError)
 @auth.errorhandler(MySQLError)
 def auth_database_error(error):
@@ -141,27 +203,36 @@ def auth_database_error(error):
     return login_page("登录服务暂时不可用，请稍后重试。", 503, available=False)
 
 
-@auth.cli.command("create-user")
-@click.argument("username")
-def create_user(username):
-    """为现有 users 表创建登录账号。"""
+def create_cli_account(username, *, superadmin=False):
     username = username.strip()
     if not 0 < len(username) <= USERNAME_LIMIT:
         raise click.ClickException(f"用户名长度须为 1 至 {USERNAME_LIMIT} 个字符。")
     password = click.prompt("密码", hide_input=True, confirmation_prompt="确认密码")
-    if not 12 <= len(password) <= PASSWORD_LIMIT:
-        raise click.ClickException(f"密码长度须为 12 至 {PASSWORD_LIMIT} 个字符。")
+    error = new_account_error(username, password)
+    if error:
+        raise click.ClickException(error)
 
     try:
-        connection = get_db()
-        with connection.cursor() as cursor:
-            cursor.execute("INSERT INTO users (username, password_hs) VALUES (%s, %s)",
-                           (username, generate_password_hash(password)))
-        connection.commit()
+        create_account(username, generate_password_hash(password), superadmin=superadmin)
     except IntegrityError as error:
         if error.args[0] == 1062:
             raise click.ClickException("该用户名已存在。") from error
         raise click.ClickException("写入账号失败，请检查 users 表结构。") from error
     except (MySQLError, DatabaseConfigurationError) as error:
         raise click.ClickException("无法写入账号，请检查 MySQL 配置和 users 表。") from error
-    click.echo(f"登录账号已创建：{username}")
+    account_type = "超级管理员" if superadmin else "登录账号"
+    click.echo(f"{account_type}已创建：{username}")
+
+
+@auth.cli.command("create-user")
+@click.argument("username")
+def create_user(username):
+    """为现有 users 表创建登录账号。"""
+    create_cli_account(username)
+
+
+@auth.cli.command("create-superadmin")
+@click.argument("username")
+def create_superadmin(username):
+    """创建具有网页账号管理权限的超级管理员。"""
+    create_cli_account(username, superadmin=True)

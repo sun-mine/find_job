@@ -1,0 +1,115 @@
+{% from 'design.html' import icon, brand, scenery %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>我的简历 · 互联网招聘</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='daily2') }}">
+</head>
+<body>
+    <div class="topbar"><div class="page login-nav">{{ brand() }}<span class="account-name">{{ session['username'] }}</span></div></div>
+    <main class="page resume-page">
+        <header class="page-heading">
+            <p><a class="button button-secondary" href="{{ url_for('index') }}#versions">简历版本、AI 优化与导出</a> <a class="button button-secondary" href="/assistant">网申助手下载</a></p>
+            <div class="page-heading-row">
+                <h1>我的简历</h1>
+                <a class="button button-secondary" href="{{ url_for('index', **match_job) }}">{{ '返回岗位详情' if match_job else '返回岗位列表' }}</a>
+            </div>
+            {% if match_job %}
+            <p>上传简历或手动填写经历、技能和教育信息。保存后会返回岗位详情并开始匹配。</p>
+            {% if config.CUSTOM_BASE_URL and config.CUSTOM_API_KEY and config.CUSTOM_MODEL %}
+            <p>生成建议时会向模型发送岗位要求和相关简历片段。</p>
+            {% endif %}
+            {% endif %}
+        </header>
+
+        {% if request.method == 'GET' %}
+            {% for message in get_flashed_messages() %}
+            <p class="resume-notice" role="status">{{ message }}</p>
+            {% endfor %}
+        {% endif %}
+        {% if error %}
+        <p class="login-error" role="alert">{{ error }}</p>
+        {% endif %}
+        {% if attachment %}
+        <p class="resume-notice">已保存附件 <a href="{{ url_for('resume.attachment') }}" download>{{ attachment }}</a></p>
+        {% endif %}
+        {% if preview and not error %}
+        <p class="resume-notice" role="status">{{ "版本已载入。" if request.endpoint == "resume.version_preview" else "解析完成。" }}请核对和补充下方信息，确认后保存。</p>
+        {% endif %}
+        {% if not preview %}
+        <form class="resume-card" method="post" enctype="multipart/form-data" action="{{ url_for('resume.parse', **match_job) }}">
+            <input type="hidden" name="csrf_token" value="{{ session['csrf_token'] }}">
+            <input type="hidden" name="version" value="{{ version }}">
+            <h2>{{ icon('upload') }}导入简历</h2>
+            <p class="resume-help">请在 24 小时内确认导入。确认保存后，以简历姓名和唯一编号保存原件，替换旧附件。手动填写或粘贴文字会保留已有附件。</p>
+            <div class="resume-inputs">
+                <label class="filter" for="resume-file">
+                    <span>上传文件</span>
+                    <input id="resume-file" name="resume_file" type="file" accept=".pdf,.docx,.txt" aria-describedby="resume-file-help">
+                    <small id="resume-file-help">PDF（可选中文字）、DOCX 或 TXT，最大 5 MB。</small>
+                </label>
+                <label class="filter" for="resume-text">
+                    <span>或粘贴简历文字</span>
+                    <textarea id="resume-text" name="resume_text" rows="3" maxlength="{{ max_text_chars }}">{{ pasted }}</textarea>
+                </label>
+            </div>
+            <button class="button button-primary" type="submit">解析简历</button>
+        </form>
+        {% endif %}
+
+        <form class="resume-editor" method="post" action="{{ url_for('resume.save', **match_job) }}" autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ session['csrf_token'] }}">
+            <input type="hidden" name="version" value="{{ version }}">
+            <input type="hidden" name="upload_token" value="{{ upload_token }}">
+            <section class="resume-card" aria-labelledby="personal-heading">
+                <h2 id="personal-heading">{{ icon('resume') }}个人信息</h2>
+                <div class="resume-inputs">
+                    {% for key, labels in personal_fields.items() %}
+                    <label class="filter" for="resume-{{ key }}">
+                        <span>{{ labels[0] }}{% if key == 'name' and upload_token %}（用于附件命名，必填）{% endif %}</span>
+                        <input{% if key == 'name' and upload_token %} required{% endif %} id="resume-{{ key }}" name="{{ key }}" value="{{ fields.get(key, '') }}"
+                               maxlength="{{ max_personal_chars }}"{% if key in ('email', 'phone') %} inputmode="{{ 'email' if key == 'email' else 'tel' }}"{% endif %}>
+                    </label>
+                    {% endfor %}
+                </div>
+            </section>
+            <section class="resume-card" aria-labelledby="experience-heading">
+                <h2 id="experience-heading">{{ icon('case') }}经历与技能</h2>
+                <p class="resume-help" id="resume-entry-help">同一栏内可用空行分隔多条内容。</p>
+                <div class="resume-inputs">
+                    {% for key, labels in section_fields.items() %}
+                    <label class="filter" for="resume-{{ key }}">
+                        <span>{{ labels[0] }}</span>
+                        <textarea id="resume-{{ key }}" name="{{ key }}" rows="5" maxlength="{{ max_text_chars }}" aria-describedby="resume-entry-help">{{ fields.get(key, '') }}</textarea>
+                    </label>
+                    {% endfor %}
+                </div>
+            </section>
+            <div class="resume-actions">
+                <button class="button button-primary" type="submit">{{ '保存并分析匹配度' if match_job else '保存简历' }}</button>
+                {% if preview %}
+                <button class="button button-secondary" type="submit" formnovalidate formaction="{{ url_for('resume.cancel', **match_job) }}">取消导入</button>
+                {% endif %}
+                <button class="button danger" id="clear-open" type="button">清空内容</button>
+            </div>
+        </form>
+        <dialog id="clear-dialog" aria-labelledby="clear-title">
+            <h2 id="clear-title">确定清空简历吗？</h2>
+            <p>将永久删除当前账号的简历信息、网申补充资料、全部简历版本、模拟面试记录、学习计划、岗位推荐消息、已保存的附件和临时上传文件。本页未保存的修改也会丢失。账号会保留。</p>
+            <form method="post" action="{{ url_for('resume.clear', **match_job) }}">
+                <input type="hidden" name="csrf_token" value="{{ session['csrf_token'] }}">
+                <input type="hidden" name="version" value="{{ version }}">
+                <button class="button button-secondary" type="button" id="clear-cancel" autofocus>取消</button>
+                <button class="button danger" name="confirm" value="clear" type="submit">确认清空</button>
+            </form>
+        </dialog>
+        <script>
+            const confirmClear = document.querySelector('#clear-dialog');
+            document.querySelector('#clear-open').onclick = () => confirmClear.showModal();
+            document.querySelector('#clear-cancel').onclick = () => confirmClear.close();
+        </script>
+    </main>
+</body>
+</html>

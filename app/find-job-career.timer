@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh skills and new job messages after daily collection
+
+[Timer]
+OnCalendar=*-*-* 12..23:15:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

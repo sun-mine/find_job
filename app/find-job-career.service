@@ -1,0 +1,10 @@
+[Unit]
+Description=Update job skills and in-app subscriptions
+After=docker.service find-job-crawler.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/caoshutong/project1
+ExecStart=/usr/bin/docker compose --env-file /dev/null -f app/compose.yaml exec -T web flask --app app career-refresh
+TimeoutStartSec=45min

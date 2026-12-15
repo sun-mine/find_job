@@ -549,7 +549,36 @@ def jd_jobs(limit):
         )
 
 
+def kuaishou_jobs(limit, recruitment_type="campus"):
+    """Public campus listings include full-time and conversion internships."""
+    client = PublicJobsClient()
+    host = "https://campus.kuaishou.cn"
+
+    def fetch_page(page):
+        result = client.json(host + "/recruit/campus/e/api/v1/open/positions/simple",
+                             data={"pageNum": page, "pageSize": 50})
+        if result.get("code") != 0:
+            raise SourceError(f"快手校招职位接口返回状态 {result.get('code')}")
+        data = result["result"]
+        return data["list"] or [], int(data["total"])
+
+    for row in paginated_rows(fetch_page, "id", limit):
+        mode = {"intern": "intern", "fulltime": "campus"}.get(row.get("positionNatureCode"))
+        if mode != recruitment_type or row.get("ifShowRecruitWebsite") is False:
+            continue
+        identifier = str(row["id"])
+        city = "、".join(clean_text(item.get("name")) for item in row.get("workLocationDicts") or [])
+        yield Job(
+            "kuaishou", "campus-" + identifier, "快手", clean_text(row["name"]), city,
+            source_date(row.get("releaseTime")), source_date(row.get("updateTime")),
+            f"{host}/#/campus/job-info/{quote(identifier, safe='')}",
+            clean_text(row.get("description")), clean_text(row.get("positionDemand")),
+            recruitment_type=mode,
+        )
+
+
 SOURCES = {
+    "kuaishou": ("快手", kuaishou_jobs),
     "meituan": ("美团", meituan_jobs),
     "jd": ("京东", jd_jobs),
     "xiaohongshu": ("小红书", xiaohongshu_jobs),
@@ -562,6 +591,7 @@ SOURCES = {
 }
 
 STUDENT_SOURCES = {
+    "kuaishou": kuaishou_jobs,
     "bytedance": bytedance_jobs,
     "baidu": baidu_jobs,
     "xiaohongshu": xiaohongshu_jobs,

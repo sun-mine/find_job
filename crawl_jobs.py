@@ -19,6 +19,9 @@ INSERT INTO recruitment_jobs (
 )
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON DUPLICATE KEY UPDATE
+    skill_tags = IF(title <> VALUES(title) OR requirements <> VALUES(requirements)
+                    OR responsibilities <> VALUES(responsibilities), NULL, skill_tags),
+    missing_since = NULL, closed_at = NULL,
     company = VALUES(company),
     title = VALUES(title),
     city = VALUES(city),
@@ -81,7 +84,35 @@ def run_feed(connection, feed, name, limit, selected_type, selected_category):
     return saved, failed
 
 
+def check_missing(connection, started, completed):
+    # Only compare complete company scans. A partial failure or a sharp count drop
+    # leaves the previous state untouched. Reappearing jobs reopen on upsert.
+    with connection.cursor() as cursor:
+        for key in completed:
+            company = SOURCES[key][0] if key != "bytedance" else "字节跳动"
+            cursor.execute("""
+                SELECT COUNT(*), SUM(last_seen_at >= %s) FROM recruitment_jobs
+                WHERE company=%s AND job_category='技术' AND closed_at IS NULL
+            """, (started, company))
+            total, seen = cursor.fetchone()
+            if not seen or seen < total * 0.6:
+                continue
+            cursor.execute("""
+                UPDATE recruitment_jobs SET
+                    closed_at = IF(missing_since < CURRENT_DATE, CURRENT_TIMESTAMP, NULL),
+                    missing_since = COALESCE(missing_since, CURRENT_DATE)
+                WHERE company=%s AND job_category='技术' AND last_seen_at < %s AND closed_at IS NULL
+            """, (company, started))
+    connection.commit()
+
+
 def run_sources(connection, source, limit, recruitment_type, category):
+    complete = set()
+    if connection and limit is None and recruitment_type == "all" and category == "技术":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT CURRENT_TIMESTAMP")
+            started = cursor.fetchone()[0]
+        complete = set(SOURCES) if source == "all" else {source}
     failed = False
     total_jobs = 0
     action = "验证" if connection is None else "写入或更新"
@@ -90,6 +121,8 @@ def run_sources(connection, source, limit, recruitment_type, category):
         for key, (name, crawl) in SOURCES.items():
             if source not in ("all", key):
                 continue
+            if channel == "social" and key == "kuaishou":
+                continue  # The public campus feed covers internships and graduate roles only.
             if channel == "social":
                 feed = crawl(None)
             elif key in STUDENT_SOURCES:
@@ -101,6 +134,10 @@ def run_sources(connection, source, limit, recruitment_type, category):
                                         limit, selected_type, category)
             total_jobs += saved
             failed |= had_error
+            if had_error or not saved:
+                complete.discard(key)
+    if complete:
+        check_missing(connection, started, complete)
     print(f"合计{action} {total_jobs} 条岗位。", flush=True)
     return int(failed)
 
@@ -118,6 +155,8 @@ def main():
     parser.add_argument("--database")
     parser.add_argument("--user")
     args = parser.parse_args()
+    if args.source == "kuaishou" and args.type == "social":
+        parser.error("快手当前收录校招和实习。")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit 必须大于 0。")
     if args.type in ("intern", "campus") and args.source not in ("all", *STUDENT_SOURCES):

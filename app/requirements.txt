@@ -1,2 +1,4 @@
 -r ../requirements.txt
 Flask>=3.1,<4
+defusedxml>=0.7,<1
+pypdf>=6,<7
