@@ -10,8 +10,15 @@ COPY app/requirements.txt ./app/requirements.txt
 ARG PIP_INDEX_URL
 RUN pip install --no-cache-dir -r app/requirements.txt 'gunicorn>=27.0.1,<28'
 
-COPY app/__init__.py app/auth.py app/db.py app/resume.py app/resume_parser.py ./app/
-COPY app/autofill.py app/career.py app/career_data.py app/coaching.py app/job_match.py app/match_rules.py app/match_llm.py ./app/
+COPY app/__init__.py app/__main__.py ./app/
+COPY app/core/ ./app/core/
+COPY app/accounts/ ./app/accounts/
+COPY app/portal/ ./app/portal/
+COPY app/resumes/ ./app/resumes/
+COPY app/matching/ ./app/matching/
+COPY app/career/ ./app/career/
+COPY app/coaching/ ./app/coaching/
+COPY app/assistant/ ./app/assistant/
 COPY app/templates/ ./app/templates/
 COPY app/static/ ./app/static/
 COPY crawl_jobs.py job_schema.py job_sources.py job_taxonomy.py ./

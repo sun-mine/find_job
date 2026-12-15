@@ -6,8 +6,8 @@ from zipfile import ZipFile
 from datetime import datetime, timedelta
 
 from tests import test_portal as portal
-from app.career_data import refresh_skills
-from app.db import save_resume
+from app.portal.repository import refresh_skills
+from app.resumes.repository import save_resume
 from crawl_jobs import check_missing, UPSERT_JOB
 
 
@@ -74,7 +74,7 @@ class CareerTest(unittest.TestCase):
         with ZipFile(io.BytesIO(client.get(f"/api/career/version/{item}?format=docx").data)) as doc:
             self.assertIn(b"Python",doc.read("word/document.xml"))
         question=post("interview",revision=1,point=0,**ref).json["question"]
-        with patch("app.coaching.ask",return_value=dict(scores=[90,85,82,78],feedback="好",example="验证",followup="追问")):
+        with patch("app.coaching.services.ask",return_value=dict(scores=[90,85,82,78],feedback="好",example="验证",followup="追问")):
             self.assertTrue(post("interview",revision=1,point=0,question=question,answer="验证结果",**ref).json["ai"])
         self.assertEqual(len(get("history")["practice"]),1)
         for _ in range(2):
@@ -119,7 +119,7 @@ class CareerTest(unittest.TestCase):
         self.assertEqual(second.post(prefix+"profile",data=dict(csrf_token=other,version=0)).json["extra"],{})
         n=payload["extra_id"]
         self.assertEqual(call("applied",extra_id=n).status_code,400)
-        with patch("app.autofill.ask",return_value={"draft":"草稿"}):
+        with patch("app.assistant.routes.ask",return_value={"draft":"草稿"}):
             self.assertEqual(call("draft",extra_id=n,question="项目？").json["draft"],"草稿")
         self.assertTrue(call("applied",extra_id=n,version=item,confirmed="yes").json["changed"])
         self.assertFalse(call("applied",extra_id=n,confirmed="yes").json["changed"])

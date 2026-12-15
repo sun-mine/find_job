@@ -1,32 +1,29 @@
+"""简历页面与附件接口的路由层。"""
 import re
-from pathlib import Path
-from time import time
-from uuid import uuid4
 
 import click
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, session, url_for
 from pymysql import MySQLError
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from .auth import allowed_transport, csrf_valid
-from .db import DatabaseConfigurationError, ensure_resume_schema, get_db, get_resume, lock_resume, save_resume
-from .job_match import requested_match_job
-from .career_data import records
-from .match_rules import has_match_sections
-from .resume_parser import (
+from ..career.repository import records
+from ..core.database import DatabaseConfigurationError
+from ..core.security import allowed_transport, csrf_valid
+from ..matching.rules import has_match_sections
+from ..matching.services import requested_match_job
+from . import repository, services
+from .parser import (
     MAX_TEXT_CHARS,
     MAX_UPLOAD_BYTES,
     PERSONAL_FIELDS,
     SECTION_FIELDS,
     ResumeParseError,
     extract_resume,
-    group_entries,
     parse_resume,
 )
-
+from .services import FILE_NAME, MAX_PERSONAL_CHARS, TOKEN
 
 resume = Blueprint("resume", __name__, cli_group=None)
-MAX_PERSONAL_CHARS = 255
 
 
 @resume.before_request
@@ -49,84 +46,6 @@ def prevent_caching(response):
     return response
 
 
-TOKEN = re.compile(r"[0-9a-f]{32}\.(?:pdf|docx|txt)")
-FILE_NAME = re.compile(r"[\w·-]{1,40}_[0-9a-f]{32}\.(?:pdf|docx|txt)")
-
-
-def storage(pending=False):
-    base = Path(current_app.config["RESUME_DIR"])
-    return base / ("pending" if pending else "saved") / str(int(session["user_id"]))
-
-
-def stage_upload(upload, version):
-    _, current = lock_resume(session["user_id"])
-    if current != version:
-        return None
-    folder = storage(True)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token = uuid4().hex + Path(upload.filename).suffix.lower()
-    upload.stream.seek(0)
-    target = folder / token
-    try:
-        with target.open("xb") as stream:
-            target.chmod(0o600)
-            upload.save(stream)
-        for path in folder.iterdir():
-            if TOKEN.fullmatch(path.name) and path != target:
-                path.unlink(missing_ok=True)
-    except OSError:
-        target.unlink(missing_ok=True)
-        raise
-    get_db().commit()
-    return token
-
-
-def persist(version, profile, token=""):
-    user_id = session["user_id"]
-    previous, current = lock_resume(user_id)
-    if current != version:
-        return False
-    old = previous.get("attachment", "")
-    new_path = None
-    pending = None
-    if token:
-        if not TOKEN.fullmatch(token):
-            return False
-        pending = storage(True) / token
-        if not pending.is_file() or time() - pending.stat().st_mtime > 86400:
-            return False
-        name = re.sub(r"[^\w·-]+", "_", profile["personal"].get("name", "")).strip("_-")[:40] or "未命名"
-        profile["attachment"] = f"{name}_{token}"
-        storage().mkdir(mode=0o700, parents=True, exist_ok=True)
-        new_path = storage() / profile["attachment"]
-        new_path.hardlink_to(pending)
-    elif profile and FILE_NAME.fullmatch(old):
-        profile["attachment"] = old
-
-    cleanup = []
-    if not profile:
-        for folder, pattern in ((storage(True), TOKEN), (storage(), FILE_NAME)):
-            if folder.exists():
-                cleanup.extend(path for path in folder.iterdir() if pattern.fullmatch(path.name))
-    try:
-        saved = save_resume(user_id, version, profile)
-    except Exception:
-        if new_path:
-            new_path.unlink(missing_ok=True)
-        raise
-    if not saved:
-        if new_path:
-            new_path.unlink(missing_ok=True)
-        return False
-    if pending:
-        cleanup.append(pending)
-        if FILE_NAME.fullmatch(old):
-            cleanup.append(storage() / old)
-    for path in cleanup:
-        path.unlink(missing_ok=True)
-    return True
-
-
 def editor(fields=None, version=0, *, preview=False, error=None, pasted="", status=200, attachment="", token=None):
     if token is None:
         token = request.form.get("upload_token", "") if request.method == "POST" and status != 413 else ""
@@ -142,7 +61,7 @@ def editor(fields=None, version=0, *, preview=False, error=None, pasted="", stat
 
 def saved_editor(**kwargs):
     try:
-        profile, version = get_resume(session["user_id"])
+        profile, version = repository.get_resume(session["user_id"])
     except (DatabaseConfigurationError, MySQLError) as error:
         return database_error(error)
     fields = dict(profile.get("personal", {}))
@@ -167,20 +86,21 @@ def version_preview(item):
     versions = records(session["user_id"], "version", detail=True, item=item)
     if not versions:
         abort(404)
-    _, version = get_resume(session["user_id"])
+    _, version = repository.get_resume(session["user_id"])
     profile = versions[0]["payload"]
     fields = dict(profile.get("personal", {}))
-    fields.update({k: "\n\n".join(v) for k,v in profile["sections"].items()})
+    fields.update({k: "\n\n".join(v) for k, v in profile["sections"].items()})
     return editor(fields, version, preview=True)
 
 
 @resume.get("/resume/attachment")
 def attachment():
-    profile, _ = get_resume(session["user_id"])
+    profile, _ = repository.get_resume(session["user_id"])
     name = profile.get("attachment", "")
-    if not FILE_NAME.fullmatch(name) or not (storage() / name).is_file():
+    folder = services.storage(session["user_id"])
+    if not FILE_NAME.fullmatch(name) or not (folder / name).is_file():
         abort(404)
-    response = send_file(storage() / name, as_attachment=True, mimetype="application/octet-stream")
+    response = send_file(folder / name, as_attachment=True, mimetype="application/octet-stream")
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -189,8 +109,8 @@ def attachment():
 def cancel():
     token = request.form.get("upload_token", "")
     if TOKEN.fullmatch(token):
-        lock_resume(session["user_id"])
-        (storage(True) / token).unlink(missing_ok=True)
+        repository.lock_resume(session["user_id"])
+        (services.storage(session["user_id"], True) / token).unlink(missing_ok=True)
     return redirect(url_for("resume.view", **requested_match_job()), code=303)
 
 
@@ -199,7 +119,7 @@ def clear():
     version = submitted_version()
     if request.form.get("confirm") != "clear":
         abort(400, "请先确认清空简历。")
-    if not persist(version, {}):
+    if not services.persist(session["user_id"], version, {}):
         return saved_editor(error="简历已在其他页面更改。请核对最新版后再清空。", status=409)
     session.pop("match_after_resume", None)
     flash("已清空简历和附件。")
@@ -218,7 +138,7 @@ def parse():
         fields = parse_resume(extract_resume(upload) if has_file else pasted)
     except ResumeParseError as error:
         return saved_editor(error=str(error), pasted=pasted[:MAX_TEXT_CHARS], status=400)
-    token = stage_upload(upload, version) if has_file else ""
+    token = services.stage_upload(session["user_id"], upload, version) if has_file else ""
     if token is None:
         return saved_editor(error="简历已更新，请重新导入。", status=409)
     return editor(fields, version, preview=True, token=token)
@@ -240,15 +160,12 @@ def save():
     if sum(map(len, fields.values())) > MAX_TEXT_CHARS:
         return editor(fields, version, error="简历文字超过 30,000 字符，请精简后重试。", status=400)
 
-    profile = {
-        "personal": {key: fields[key] for key in PERSONAL_FIELDS if fields[key]},
-        "sections": {key: group_entries(fields[key]) for key in SECTION_FIELDS if fields[key]},
-    }
+    profile = services.build_profile(fields)
     match_job = requested_match_job()
     if match_job and not has_match_sections(profile):
         return editor(fields, version, error="请补充至少一项经历、技能或教育信息，再查看匹配度。", status=400)
     try:
-        saved = persist(version, profile, request.form.get("upload_token", ""))
+        saved = services.persist(session["user_id"], version, profile, request.form.get("upload_token", ""))
     except (DatabaseConfigurationError, MySQLError) as error:
         return database_error(error, fields, version)
     if not saved:
@@ -286,7 +203,7 @@ def database_error(error, fields=None, version=0):
 def init_resumes():
     """在现有 MySQL 数据库中初始化简历表。"""
     try:
-        ensure_resume_schema()
+        repository.ensure_resume_schema()
     except (DatabaseConfigurationError, MySQLError) as error:
         raise click.ClickException("无法初始化简历表，请检查 MySQL 配置、users 表和建表权限。") from error
     click.echo("简历数据表已就绪。")

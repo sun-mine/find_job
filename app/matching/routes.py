@@ -1,30 +1,15 @@
+"""岗位匹配接口的路由层。"""
 from flask import Blueprint, current_app, request, session
 from pymysql import MySQLError
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from .auth import allow_attempt, allowed_transport, csrf_valid
-from .db import DatabaseConfigurationError, close_db, get_job, get_resume
-from .match_llm import refine_suggestions
-from .match_rules import analyze_job, has_match_sections
+from ..core.database import DatabaseConfigurationError, close_db
+from ..core.security import allow_attempt, allowed_transport, csrf_valid
+from . import repository, services
+from .rules import has_match_sections
 
 
 job_match = Blueprint("job_match", __name__)
-
-
-def valid_job_ref(source, source_job_id):
-    return (0 < len(source) <= 24 and 0 < len(source_job_id) <= 80
-            and source.isascii() and source_job_id.isascii())
-
-
-def requested_match_job():
-    source = request.args.get("match_source", "")
-    job_id = request.args.get("match_job_id", "")
-    if not valid_job_ref(source, job_id):
-        return {}
-    if any(not part.isprintable() or part in {".", ".."} or "/" in part or "\\" in part
-           for part in (source, job_id)):
-        return {}
-    return {"match_source": source, "match_job_id": job_id}
 
 
 @job_match.after_request
@@ -43,23 +28,22 @@ def match(source, source_job_id):
     request.max_content_length = 8192
     if not csrf_valid():
         return {"error": "表单已失效，请刷新页面后重试。"}, 400
-    if not valid_job_ref(source, source_job_id):
+    if not services.valid_job_ref(source, source_job_id):
         return {"error": "岗位不存在。"}, 404
-    job = get_job(source, source_job_id)
+    job = repository.load_job(source, source_job_id)
     if job is None:
         return {"error": "岗位不存在。"}, 404
-    profile, _version = get_resume(user_id)
+    profile, _version = repository.load_resume(user_id)
     close_db(None)
     if not has_match_sections(profile):
         return {"error": "请上传简历，或填写并保存经历、技能或教育信息后继续。", "code": "resume_required"}, 422
-    result = analyze_job(job, profile)
+    result = services.analyze(job, profile)
     if not result["criteria"] and not result["gates"]:
         return {"error": "岗位描述里没有足够的要求可供分析。"}, 422
-    result["suggestion_source"] = "rules"
     if request.form.get("rules_only") != "1":
         if not allow_attempt("suggestions"):
             return {"error": "生成建议过于频繁，请稍后再试。"}, 429
-        result["suggestion_source"] = refine_suggestions(result["suggestions"], profile.get("personal", {}))
+        result = services.enhance(result, profile)
     return result
 
 
