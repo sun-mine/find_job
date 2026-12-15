@@ -34,6 +34,8 @@ def version_for(profile, version):
 def assistant(action):
     if action not in {"profile", "check", "supplement", "applied", "draft"}:
         return {"error": "不支持的操作。"}, 404
+    if action != "profile" and request.form.get("account") != session["username"]:
+        return {"error": "登录账号已变更，请断开后重新读取。"}, 409
     writing = action in {"supplement", "applied"}
     current, revision = (lock_resume if writing else get_resume)(uid())
     extra, extra_id = supplement()

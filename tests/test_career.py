@@ -96,13 +96,14 @@ class CareerTest(unittest.TestCase):
         prefix = "/api/career/assistant/"
         def call(action, **options):
             params = {"source":"meituan", "source_job_id":"0", "company":"美团",
-                      "version":0, "revision":1, "extra_id":0, "csrf_token":token}
+                      "version":0, "revision":1, "extra_id":0, "account":"网申测试", "csrf_token":token}
             params.update(options)
             return client.post(prefix + action, data=params)
         self.assertEqual(client.get("/assistant").status_code,200)
         self.assertEqual(self.app.test_client().post(prefix+"profile").status_code,401)
         self.assertEqual(call("profile",csrf_token="").status_code,400)
         self.assertEqual(call("profile",company="快手").status_code,400)
+        self.assertEqual(call("check",account="其他账号").status_code,409)
         self.assertEqual(client.post("/resume/save",data=dict(csrf_token=token,version=0,
                              name="测试",projects="完成 Python 项目")).status_code,303)
         profile = call("profile").json
