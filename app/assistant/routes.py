@@ -1,33 +1,23 @@
-"""Authenticated sidebar operations. All routes inherit the career CSRF and session checks."""
+"""网申助手侧栏接口的路由层。"""
 import json
+from ..career.archive import update
 
-from flask import request, session
+from flask import render_template, request, session
 
-from .career import STALE, career, integer, target, uid
-from .career_data import STAGES, records, run
-from .coaching import ask
-from .db import close_db, get_db, get_resume, lock_resume
-from .match_llm import redact
-
-# Only explicitly reviewed fields are eligible for persistence. No page HTML or login data.
-EXTRAS = {
-    "gender", "birthday", "school", "major", "degree", "enroll", "graduate",
-    "gpa", "language", "awards", "internCompany", "internRole", "internStart",
-    "internEnd", "company", "role", "workStart", "workEnd", "project",
-    "projectRole", "projectStart", "projectEnd",
-}
+from ..career.repository import records, run
+from ..career.routes import STALE, career, integer, target, uid
+from ..career.services import STAGES
+from ..coaching.services import ask
+from ..core.database import close_db, get_db
+from ..matching.llm import redact
+from ..resumes.repository import get_resume, lock_resume
+from .services import supplement, valid_extra, version_for
 
 
-def supplement():
-    rows = records(uid(), "autofill", detail=True)
-    return (rows[0]["payload"], rows[0]["id"]) if rows else ({}, 0)
-
-
-def version_for(profile, version):
-    if version == 0:
-        return profile, "当前简历"
-    rows = records(uid(), "version", item=version, detail=True)
-    return (rows[0]["payload"], rows[0]["label"]) if rows else (None, None)
+def register_assistant(app):
+    @app.get("/assistant")
+    def assistant_guide():
+        return render_template("assistant.html")
 
 
 @career.post("/assistant/<action>")
@@ -38,12 +28,12 @@ def assistant(action):
         return {"error": "登录账号已变更，请断开后重新读取。"}, 409
     writing = action in {"supplement", "applied"}
     current, revision = (lock_resume if writing else get_resume)(uid())
-    extra, extra_id = supplement()
+    extra, extra_id = supplement(uid())
     if action != "profile" and (integer("revision", -1) != revision or
                                 integer("extra_id", -1) != extra_id):
         return {"error": STALE}, 409
     version = integer("version", -1)
-    profile, label = version_for(current, version)
+    profile, label = version_for(uid(), current, version)
     if profile is None:
         return {"error": "该简历版本已删除，请重新读取。"}, 409
     if action == "check":
@@ -53,8 +43,7 @@ def assistant(action):
             data = json.loads(request.form.get("extra", ""))
         except ValueError:
             data = None
-        if (not isinstance(data, dict) or not set(data) <= EXTRAS or
-                any(not isinstance(v, str) or len(v) > 350 for v in data.values())):
+        if not valid_extra(data):
             return {"error": "请核对补充资料，每项最多 350 字。"}, 400
         with get_db().cursor() as c:
             c.execute("DELETE FROM career_records WHERE user_id=%s AND kind='autofill'", (uid(),))
@@ -77,7 +66,7 @@ def assistant(action):
                           WHERE user_id=%s AND source=%s AND source_job_id=%s""", keys)
             row = rows[0] if rows else {}
             info = dict(title=job["title"], stage=STAGES.get(row.get("stage")),
-                        applied=bool(row.get("applied_on") or row.get("stage") not in (None,"saved","ready")))
+                        applied=bool(row.get("applied_on") or row.get("stage") not in (None, "saved", "ready")))
         attachment = current.get("attachment") if not version else None
         return dict(username=session["username"], personal=profile.get("personal", {}),
                     sections=profile.get("sections", {}), attachment=attachment, version=version,
@@ -90,10 +79,10 @@ def assistant(action):
         with get_db().cursor() as cursor:
             cursor.execute("""INSERT INTO job_tracks (user_id,source,source_job_id,notes)
                VALUES (%s,%s,%s,'') ON DUPLICATE KEY UPDATE id=id""", keys)
-        count, _ = run("""UPDATE job_tracks SET stage='applied',applied_on=CURRENT_DATE,
+        count = update(uid(),None,"""UPDATE job_tracks SET stage='applied',applied_on=CURRENT_DATE,
                           resume_label=%s,revision=revision+1 WHERE user_id=%s AND source=%s
                           AND source_job_id=%s AND stage IN ('saved','ready') AND applied_on IS NULL""",
-                       (label[:100], *keys), write=True)
+                       (label[:100], *keys), applied=True,ref=keys,version=version)
         return {"changed": bool(count)}
 
     question = request.form.get("question", "").strip()
@@ -111,4 +100,3 @@ def assistant(action):
     if not isinstance(draft, str) or not draft.strip():
         return {"error": "暂时无法生成可靠草稿，请手动填写。"}, 503
     return {"draft": draft.strip()[:600]}
-

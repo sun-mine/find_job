@@ -10,9 +10,11 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     network_mode: host
     environment:
+      JOB_RERANK_URL: "http://127.0.0.1:18761/rerank"
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: "3306"
     volumes:
+      - ../search-index:/srv/index:ro
       - type: bind
         source: ../data/resumes
         target: /srv/find-job/instance/resumes

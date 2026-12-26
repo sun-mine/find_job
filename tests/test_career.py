@@ -6,8 +6,8 @@ from zipfile import ZipFile
 from datetime import datetime, timedelta
 
 from tests import test_portal as portal
-from app.career_data import refresh_skills
-from app.db import save_resume
+from app.portal.repository import refresh_skills
+from app.resumes.repository import save_resume
 from crawl_jobs import check_missing, UPSERT_JOB
 
 
@@ -74,7 +74,7 @@ class CareerTest(unittest.TestCase):
         with ZipFile(io.BytesIO(client.get(f"/api/career/version/{item}?format=docx").data)) as doc:
             self.assertIn(b"Python",doc.read("word/document.xml"))
         question=post("interview",revision=1,point=0,**ref).json["question"]
-        with patch("app.coaching.ask",return_value=dict(scores=[90,85,82,78],feedback="好",example="验证",followup="追问")):
+        with patch("app.coaching.services.ask",return_value=dict(scores=[90,85,82,78],feedback="好",example="验证",followup="追问")):
             self.assertTrue(post("interview",revision=1,point=0,question=question,answer="验证结果",**ref).json["ai"])
         self.assertEqual(len(get("history")["practice"]),1)
         for _ in range(2):
@@ -119,7 +119,7 @@ class CareerTest(unittest.TestCase):
         self.assertEqual(second.post(prefix+"profile",data=dict(csrf_token=other,version=0)).json["extra"],{})
         n=payload["extra_id"]
         self.assertEqual(call("applied",extra_id=n).status_code,400)
-        with patch("app.autofill.ask",return_value={"draft":"草稿"}):
+        with patch("app.assistant.routes.ask",return_value={"draft":"草稿"}):
             self.assertEqual(call("draft",extra_id=n,question="项目？").json["draft"],"草稿")
         self.assertTrue(call("applied",extra_id=n,version=item,confirmed="yes").json["changed"])
         self.assertFalse(call("applied",extra_id=n,confirmed="yes").json["changed"])
@@ -146,3 +146,83 @@ class CareerTest(unittest.TestCase):
         with self.db.cursor() as c:
             c.execute("SELECT closed_at FROM recruitment_jobs WHERE source_job_id='2'")
             self.assertTrue(c.fetchone()[0])
+
+    def test_new_search_archive(self):
+        from app.core.security import attempts
+        attempts.clear()
+        self.addCleanup(attempts.clear)
+        from app.catalog import rebuild
+        from app.discovery import parse
+        self.assertIn('数据分析',parse("推荐2028届数据分析实习",[],False)['keywords'])
+        client,token=self.login("测试归档")
+        path='/api/career/'
+        other,_=self.login("无权限读取")
+        def post(name,**kw):return client.post(path+name,data=dict(csrf_token=token,**kw))
+        with self.app.app_context():
+            rebuild()
+        self.assertEqual(client.get('/').status_code,200)
+        r=post('discover',q='北京 Python 实习')
+        self.assertEqual(r.status_code,200,r.data)
+        self.assertEqual(r.json['jobs'][0]['city'],'北京')
+        self.assertGreaterEqual(len(r.json['jobs']),2)
+        k=dict(source='meituan',source_job_id='1')
+        post('save',**k)
+        j=client.get(path+'workspace').json['jobs'][0]
+        self.assertEqual(post('track',id=j['id'],revision=j['revision'],stage='applied').status_code,200)
+        link=path+'archive/'+str(j['id'])
+        with self.db.cursor() as c:
+            c.execute("UPDATE recruitment_jobs SET requirements='NEW',closed_at=NOW() WHERE source_job_id='1'")
+        self.db.commit()
+        with self.app.app_context():rebuild()
+        post("preferences",cities="北京",types="intern",threshold=0,subscribe=1)
+        for _ in range(2):
+            result=self.app.test_cli_runner().invoke(args=["career-refresh"])
+            self.assertEqual(result.exit_code,0,str(result.exception))
+        notices=client.get(path+"messages").json["messages"]
+        self.assertEqual([x.get("reason") for d in notices for x in d["jobs"] if x["source_job_id"]=="1"],["下线"])
+        self.assertIn('JavaScript',client.get(link).json['job']['requirements'])
+        self.assertEqual(other.get(link).status_code,404)
+        self.assertEqual(client.get(path+'changes',query_string=k).json['entries'][0]['kind'],'下线')
+        with self.db.cursor() as c:
+            c.execute("UPDATE recruitment_jobs SET requirements='JavaScript 和 CSS。',closed_at=NULL WHERE source_job_id='1'")
+        self.db.commit()
+
+    @unittest.skipUnless(os.getenv('FIND_JOB_BROWSER'),'optional UI test')
+    def test_ui(self):
+        from playwright.sync_api import sync_playwright
+        from werkzeug.serving import make_server
+        from threading import Thread
+        from app.catalog import rebuild
+        from app.core.security import attempts
+        attempts.clear()
+        self.addCleanup(attempts.clear)
+        with self.app.app_context(): rebuild()
+        self.login('测试页面')
+        server=make_server('127.0.0.1',0,self.app,threaded=True)
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(channel='chrome',headless=True)
+            page=browser.new_page()
+            page.set_default_timeout(4500)
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto('http://127.0.0.1:%s/login'%server.server_port)
+            page.fill('[name=username]','测试页面')
+            page.fill('[name=password]','test-password')
+            page.click('.login-form button[type=submit]')
+            page.click('.smart-link a')
+            page.fill('textarea[name=q]','北京 Python 实习')
+            page.click('[data-form=smart] button')
+            page.wait_for_selector('#smart-result .track')
+            page.locator('#smart-result .save-job').first.click()
+            page.wait_for_selector('#smart-result .is-saved')
+            page.click('.navigation a[href="#board"]')
+            page.locator('button[data-act^=edit-]').first.click()
+            page.select_option('#edit-form [name=stage]','applied')
+            page.click('#edit-form .button-primary')
+            page.click('button[data-act^=archive-]')
+            page.get_by_text('投递快照',exact=True).wait_for()
+            self.assertFalse(errors,errors)
+            browser.close()

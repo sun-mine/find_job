@@ -10,12 +10,9 @@ COPY app/requirements.txt ./app/requirements.txt
 ARG PIP_INDEX_URL
 RUN pip install --no-cache-dir -r app/requirements.txt 'gunicorn>=27.0.1,<28'
 
-COPY app/__init__.py app/auth.py app/db.py app/resume.py app/resume_parser.py ./app/
-COPY app/autofill.py app/career.py app/career_data.py app/coaching.py app/job_match.py app/match_rules.py app/match_llm.py ./app/
-COPY app/templates/ ./app/templates/
-COPY app/static/ ./app/static/
-COPY crawl_jobs.py job_schema.py job_sources.py job_taxonomy.py ./
-RUN chmod -R a+rX app && chmod a+r crawl_jobs.py job_schema.py job_sources.py job_taxonomy.py
+COPY app/ ./app/
+COPY crawl_jobs.py job_schema.py job_sources.py job_taxonomy.py progress.py ./
+RUN chmod -R a+rX app && chmod a+r *.py && python -c "import sqlite3, app.discovery, crawl_jobs; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE f USING fts5(body)')"
 
 USER 10001:10001
 EXPOSE 8000

@@ -1,0 +1,22 @@
+[Unit]
+Description=Job search local BGE reranker (int8)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=2
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/caoshutong/project1/rerank
+Environment=PYTHONPATH=/caoshutong/project1/rerank/libs OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+ExecStart=/usr/bin/python3 -B rank.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=true
+ProtectHome=true
+MemoryMax=660M
+CPUQuota=85%
+Nice=5
+Restart=on-failure
+RestartSec=12
+[Install]
+WantedBy=multi-user.target

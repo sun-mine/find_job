@@ -1,19 +1,24 @@
-"""Private job search workspace. All account IDs come from the signed session."""
+"""求职工作台接口的路由层。"""
 import json
 import re
 from datetime import date, datetime, timedelta
 
 import click
+from .archive import update
+from ..core.security import allow_attempt
 from flask import Blueprint, request, send_file, session
 
-from .auth import allow_attempt, allowed_transport, csrf_valid
-from .career_data import (CN, STAGES, market, prefs, present, ranked, recommendations, record,
-                          records, refresh_skills, run, tracks)
-from .coaching import ask, interview, points, tailor, word_file
-from .db import close_db, ensure_resume_schema, get_job, get_resume, lock_resume
-from .job_match import valid_job_ref
-from .match_rules import ALIASES, analyze_job, has_match_sections
-from .resume_parser import MAX_TEXT_CHARS, SECTION_FIELDS
+from ..coaching.docx import word_file
+from ..coaching.services import ask, interview, points, tailor
+from ..core.database import close_db
+from ..core.security import allow_attempt, allowed_transport, csrf_valid
+from ..matching.rules import ALIASES, analyze_job, has_match_sections
+from ..matching.services import valid_job_ref
+from ..portal.repository import get_job, refresh_skills
+from ..resumes.parser import MAX_TEXT_CHARS, SECTION_FIELDS
+from ..resumes.repository import ensure_resume_schema, get_resume, lock_resume
+from . import repository
+from .services import CN, STAGES, market, present, ranked, recommendations
 
 
 career = Blueprint("career", __name__, url_prefix="/api/career", cli_group=None)
@@ -57,9 +62,9 @@ def profile_for_user():
 
 @career.get("/workspace")
 def workspace():
-    rows = [present(row) for row in tracks(uid())]
-    unread = run("SELECT COUNT(*) AS n FROM career_digest WHERE user_id=%s AND is_read=0",(uid(),))[0]["n"]
-    return {"jobs":rows,"stages":STAGES,"preferences":prefs(uid()),"unread":unread,
+    rows = [present(row) for row in repository.tracks(uid())]
+    unread = repository.run("SELECT COUNT(*) AS n FROM career_digest WHERE user_id=%s AND is_read=0",(uid(),))[0]["n"]
+    return {"jobs":rows,"stages":STAGES,"preferences":repository.prefs(uid()),"unread":unread,
             "today":datetime.now(CN).date().isoformat(),"skills":sorted(set(ALIASES.values()))}
 
 
@@ -68,7 +73,7 @@ def save_job():
     job = target()
     if not job:
         return {"error":"岗位已下线或不存在。"},404
-    run("""INSERT INTO job_tracks (user_id,source,source_job_id,notes) VALUES (%s,%s,%s,'')
+    repository.run("""INSERT INTO job_tracks (user_id,source,source_job_id,notes) VALUES (%s,%s,%s,'')
         ON DUPLICATE KEY UPDATE id=id""",(uid(),job["source"],job["source_job_id"]),write=True)
     return {"ok":True}
 
@@ -78,7 +83,7 @@ def change():
     keys = (uid(),integer("id"),integer("revision"))
     condition = " WHERE user_id=%s AND id=%s AND revision=%s"
     if request.form.get("action") == "remove":
-        count,_ = run("DELETE FROM job_tracks"+condition,keys,write=True)
+        count = update(uid(),keys[1],"DELETE FROM job_tracks"+condition,keys,remove=True)
     else:
         stage = request.form.get("stage","")
         notes = request.form.get("notes","").strip()
@@ -92,9 +97,9 @@ def change():
                 raise ValueError
         except ValueError:
             return {"error":"日期或时间无效。"},400
-        count,_ = run("""UPDATE job_tracks SET stage=%s,notes=%s,resume_label=%s,
+        count = update(uid(),keys[1],"""UPDATE job_tracks SET stage=%s,notes=%s,resume_label=%s,
                         applied_on=%s,next_at=%s,revision=revision+1""" + condition,
-                      (stage,notes,label,applied,when,*keys),write=True)
+                      (stage,notes,label,applied,when,*keys),applied=stage in {"applied","exam","interview","offer","rejected"} or bool(applied))
     if not count:
         return {"error":STALE},409
     return {"ok":True}
@@ -105,7 +110,7 @@ def compare():
     ids = request.form.getlist("id")
     if not 1<=len(ids)<=20 or not all(re.fullmatch("[0-9]{1,16}",v) for v in ids):
         return {"error":"请选择 1 至 20 个收藏岗位。"},400
-    rows = tracks(uid(),ids)
+    rows = repository.tracks(uid(),ids)
     if len(rows)!=len(ids):
         return {"error":"部分岗位未收藏或已移除。"},404
     profile,_ = profile_for_user()
@@ -130,7 +135,7 @@ def preferences():
     if not 0<=threshold<=100:
         return {"error":"最低匹配度须在 0 到 100 之间。"},400
     settings.update(threshold=threshold,subscribe=request.form.get("subscribe")=="1")
-    run("""INSERT INTO career_preferences (user_id,settings) VALUES (%s,%s)
+    repository.run("""INSERT INTO career_preferences (user_id,settings) VALUES (%s,%s)
            ON DUPLICATE KEY UPDATE settings=VALUES(settings)""",(uid(),json.dumps(settings)),write=True)
     return {"ok":True}
 
@@ -140,12 +145,12 @@ def recommend():
     profile,_ = profile_for_user()
     if not has_match_sections(profile):
         return {"jobs":[],"has_resume":False}
-    return {"jobs":recommendations(prefs(uid()),profile),"has_resume":True}
+    return {"jobs":recommendations(repository.prefs(uid()),profile,user=uid()),"has_resume":True}
 
 
 @career.get("/messages")
 def messages():
-    rows = run("""SELECT day,jobs,is_read FROM career_digest WHERE user_id=%s
+    rows = repository.run("""SELECT day,jobs,is_read FROM career_digest WHERE user_id=%s
                   ORDER BY day DESC LIMIT 30""",(uid(),))
     for row in rows:
         row.update(day=row["day"].isoformat(),jobs=json.loads(row["jobs"]))
@@ -154,7 +159,7 @@ def messages():
 
 @career.post("/read")
 def read():
-    run("UPDATE career_digest SET is_read=1 WHERE user_id=%s",(uid(),),write=True)
+    repository.run("UPDATE career_digest SET is_read=1 WHERE user_id=%s",(uid(),),write=True)
     return {"ok":True}
 
 
@@ -167,12 +172,12 @@ def dashboard():
 def weekly():
     data = market(7)
     since = datetime.now(CN).date() - timedelta(days=6)
-    summary = run("""SELECT COUNT(*) AS collected,COALESCE(SUM(applied_on BETWEEN %s AND CURRENT_DATE),0) AS applied,
+    summary = repository.run("""SELECT COUNT(*) AS collected,COALESCE(SUM(applied_on BETWEEN %s AND CURRENT_DATE),0) AS applied,
                   COALESCE(SUM(stage='interview'),0) AS interviews,COALESCE(SUM(stage='offer'),0) AS offers
                   FROM job_tracks WHERE user_id=%s""",(since,uid()))[0]
-    summary["collected"] = run("SELECT COUNT(*) AS n FROM job_tracks WHERE user_id=%s AND created_at>=%s",
+    summary["collected"] = repository.run("SELECT COUNT(*) AS n FROM job_tracks WHERE user_id=%s AND created_at>=%s",
                                 (uid(),since))[0]["n"]
-    summary["practice"] = run("""SELECT COUNT(*) AS n FROM career_records WHERE user_id=%s
+    summary["practice"] = repository.run("""SELECT COUNT(*) AS n FROM career_records WHERE user_id=%s
                                 AND kind='practice' AND created_at>=%s""",(uid(),since))[0]["n"]
     summary = {k:int(v) for k,v in summary.items()}
     return {"market":data,"personal":summary}
@@ -194,7 +199,7 @@ def interpret():
 def versions():
     profile,revision = profile_for_user()
     return {"profile":profile,"revision":revision,"labels":{k:v[0] for k,v in SECTION_FIELDS.items()},
-            "history":records(uid(),"version"),"points":points(profile)}
+            "history":repository.records(uid(),"version"),"points":points(profile)}
 
 
 @career.get("/version/<int:item>")
@@ -202,7 +207,7 @@ def get_version(item):
     if item == 0:
         profile,_ = profile_for_user()
     else:
-        versions = records(uid(),"version",detail=True,item=item)
+        versions = repository.records(uid(),"version",detail=True,item=item)
         profile = versions[0]["payload"] if versions else None
     if not profile:
         return {"error":"请先保存简历。"},404
@@ -244,7 +249,7 @@ def snapshot():
         return {"error":"简历文字过长。"},400
     job = target()
     score = analyze_job(job,profile)["score"] if job else None
-    item = record(uid(),"version",label,profile)
+    item = repository.record(uid(),"version",label,profile)
     return {"id":item,"score":score}
 
 
@@ -269,16 +274,17 @@ def simulate():
         _,current = lock_resume(uid())
         if current!=revision:
             return {"error":STALE},409
-        record(uid(),"practice",job["company"]+" · "+job["title"],
-               dict(result,question=question,answer=answer,point=point,revision=revision,index=index,
-                    source=job["source"],source_job_id=job["source_job_id"]))
+        repository.record(uid(),"practice",job["company"]+" · "+job["title"],
+                          dict(result,question=question,answer=answer,point=point,revision=revision,index=index,
+                               source=job["source"],source_job_id=job["source_job_id"]))
     return result
 
 
 @career.get("/history")
 def history():
-    return {"practice":records(uid(),"practice",detail=True),"notes":records(uid(),"note",detail=True),
-            "plans":records(uid(),"plan",detail=True)}
+    return {"practice":repository.records(uid(),"practice",detail=True),
+            "notes":repository.records(uid(),"note",detail=True),
+            "plans":repository.records(uid(),"plan",detail=True)}
 
 
 @career.post("/record")
@@ -288,12 +294,12 @@ def add_record():
     text = request.form.get("text","").strip()
     if kind not in ("note","plan") or not 0<len(label)<=140 or not 0<len(text)<=5000:
         return {"error":"请填写标题和内容，正文最多 5000 字。"},400
-    return {"id":record(uid(),kind,label,{"text":text})}
+    return {"id":repository.record(uid(),kind,label,{"text":text})}
 
 
 @career.post("/delete")
 def remove_record():
-    count,_ = run("DELETE FROM career_records WHERE user_id=%s AND id=%s",(uid(),integer("id")),write=True)
+    count,_ = repository.run("DELETE FROM career_records WHERE user_id=%s AND id=%s",(uid(),integer("id")),write=True)
     return {"ok":bool(count)}
 
 
@@ -310,7 +316,7 @@ def refresh(index_only):
     if index_only:
         return
     today = datetime.now(CN).date()
-    for row in run("SELECT user_id,settings FROM career_preferences WHERE JSON_EXTRACT(settings,'$.subscribe')=true"):
+    for row in repository.run("SELECT user_id,settings FROM career_preferences WHERE JSON_EXTRACT(settings,'$.subscribe')=true"):
         user = row["user_id"]
         settings = json.loads(row["settings"])
         close_db(None)
@@ -318,15 +324,55 @@ def refresh(index_only):
         if settings["threshold"] and not has_match_sections(profile):
             continue
         results = recommendations(settings,profile,day=today)
-        if not results:
-            continue
         messages = [{k:j[k] for k in ("company","title","city","source","source_job_id","recruitment_label","score")}
                     for j in results]
+        from .alerts import alerts
+        changes=alerts(user,settings,profile,today)
+        merged={(v['source'],v['source_job_id']):v for v in messages+changes}
+        messages=[merged[k] for k in sorted(merged)]
+        if not messages:continue
         close_db(None)
         _,current = lock_resume(user)
-        if current==revision and prefs(user)==settings:
-            run("""INSERT INTO career_digest (user_id,day,jobs) VALUES (%s,%s,%s)
+        if current==revision and repository.prefs(user)==settings:
+            repository.run("""INSERT INTO career_digest (user_id,day,jobs) VALUES (%s,%s,%s)
                    ON DUPLICATE KEY UPDATE is_read=IF(jobs=VALUES(jobs),is_read,0),jobs=VALUES(jobs)""",
                 (user,today,json.dumps(messages,ensure_ascii=False)),write=True)
         close_db(None)
 
+@career.post('/discover')
+def discover():
+    from ..discovery import search
+    import sqlite3
+    query=request.form.get('q','').strip()
+    if not 1<=len(query)<=240:return {'error':'请填写 1 至 240 字的求职需求。'},400
+    if not allow_attempt('discover'):return {'error':'搜索过于频繁，请稍后重试。'},429
+    profile,_=profile_for_user()
+    close_db(None)
+    try:return search(uid(),profile,query,request.form.get('ai')=='1')
+    except sqlite3.Error:return {'error':'智能索引正在更新，请先使用常规找岗位。'},503
+
+@career.get('/archive/<int:track>')
+def archive_job(track):
+    from ..discovery import plan
+    rows=repository.records(uid(),'jd:'+str(track),detail=True)
+    if not rows:return {'error':'没有投递时快照。历史投递不会用当前岗位倒填。'},404
+    row=rows[0]
+    data=row['payload']
+    job=data['job']
+    report=analyze_job(job,data['resume'])
+    job['skills']=report['strengths']
+    job['missing']=report['missing']
+    return dict(job=job,label=row['label'],created=row['created'],version=data['version_id'],
+      revision=data['revision'],plan=plan(job),has_resume=bool(data['resume']),
+      practice=[x['payload'] for x in repository.records(uid(),'practice',detail=True)
+        if all(x['payload'].get(k)==job[k] for k in ['source','source_job_id'])][:10])
+
+@career.get('/changes')
+def changes():
+    from ..catalog import reader
+    from contextlib import closing
+    if not allow_attempt('changes'):return {'error':'请稍后再试。'},429
+    with closing(reader()) as db:
+        rows=db.execute("""SELECT stamp,kind,substr(body,1,5000) AS body FROM events
+        WHERE source=? AND job=? ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
+        return {'entries':[dict(r) for r in rows]}

@@ -170,8 +170,10 @@ def split_jd(value):
 
 
 def paginated_rows(fetch_page, id_field, limit):
-    seen = set()
-    page = 1
+    import progress
+    cp = progress.current.get() if fetch_page.__name__ != "<lambda>" else None
+    seen = cp.seen.copy() if cp else set()
+    page = cp.page if cp else 1
     while limit is None or len(seen) < limit:
         rows, total = fetch_page(page)
         if not isinstance(rows, list):
@@ -197,6 +199,7 @@ def paginated_rows(fetch_page, id_field, limit):
         if len(seen) == before:
             raise SourceError(f"第 {page} 页没有新的岗位 ID，分页可能已变更")
         page += 1
+        if cp: cp.advance(page,seen)
 
 
 def tencent_jobs(limit):

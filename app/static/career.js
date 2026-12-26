@@ -3,12 +3,12 @@
 const $ = selector => document.querySelector(selector);
 const hub = $("#career");
 const editor = $("#edit-track");
-const names = {
+const names = {smart:"智能求职助手",
     board: "投递工作台", recommend: "为我推荐", calendar: "面试日历", market: "招聘风向标",
     weekly: "求职周报", versions: "简历版本与优化", practice: "AI 模拟面试", history: "面试记录",
     notes: "经验与复盘", plans: "学习计划", inbox: "站内消息", settings: "求职偏好",
 };
-const groups = [["board","calendar","plans"],["market","weekly"],["practice","history","notes"],["inbox","settings"]];
+const groups = [["recommend","smart"],["board","calendar","plans"],["market","weekly"],["practice","history","notes"],["inbox","settings"]];
 let state = {jobs:[],stages:{},preferences:{},skills:[]};
 let ready = false;
 let view, generation = 0, stage = "", days = 7, mistakes = false;
@@ -169,6 +169,7 @@ function board() {
             ${logo(j)}<div class="grow">${detail(j)}
                 <p>${j.company}　${j.city}　${j.recruitment_label}　${j.closed?"疑似下线":""}</p>
                 <small>${[j.applied_on && j.applied_on+" 投递",j.resume_label,!calendar&&j.next_at&&"下次 "+when(j.next_at)].filter(Boolean).join("　")}</small>
+                ${j.applied_on||["applied","exam","interview","offer","rejected"].includes(j.stage)?action("archive-"+j.id,"查看投递快照与面试提纲"):""}
                 ${j.notes?html`<details><summary>查看备注</summary><p class="preserve">${j.notes}</p></details>`:""}
             </div><span class="stage" data-state="${j.stage}">${state.stages[j.stage]}</span>
             ${action("edit-"+j.id,"管理投递")}
@@ -184,7 +185,14 @@ function picks() {
 }
 function jobCard(j, compare=false) {
     return html`<article class="track">
-        ${logo(j)}<div class="grow">${detail(j)}<p>${j.company}　${j.city}　${j.recruitment_label}　${j.closed?"疑似下线":""}</p>
+        ${logo(j)}<div class="grow">${j.closed?j.title:detail(j)}<p>${j.company}　${j.city}　${j.recruitment_label}　${j.closed?"疑似下线":""}</p>
+        ${j.reason?html`<strong>${j.reason}</strong>`:""}
+        ${j.why?.length?html`<small>命中需求 · ${j.why.join("、")}</small>`:""}
+        ${j.plan?html`<details><summary>岗位要求、来源与准备建议</summary>
+          ${j.deadline?html`<p>截止时间 ${j.deadline}</p>`:""}
+          <p class="preserve">${j.brief}</p>${j.plan.map(x=>html`<p>${x}</p>`)}
+          ${j.alternatives.map(x=>html`<p>其他来源 ${detail(x)}</p>`)}
+          <div><button type="button" class="plain" data-act="changes" data-ref="${JSON.stringify(ref(j))}">查看历史变更</button></div></details>`:""}
         ${j.strengths?.length?tags(j.strengths,"positive"):tags((j.skills||[]).slice(0,6))}
         ${j.missing?.length?html`<p class="warn">待补充　${j.missing.join("、")}</p>`:""}
         ${j.gates?.length?html`<p>需核对　${j.gates.join("；")}</p>`:""}
@@ -274,7 +282,7 @@ function settings() {
     const checks=(field,items)=>html`<div class="checks">${items.map(([key,label])=>html`
         <label><input type="checkbox" name="${field}" value="${key}" ${p[field]?.includes(key)?"checked":""}>${label}</label>`)}</div>`;
     const companies=Array.from(companyFilter.options).map(o=>o.value).filter(Boolean);
-    draw(hub,html`${header("偏好同时用于推荐和新增岗位订阅。未选的条件不限。")}
+    draw(hub,html`${header("偏好同时用于推荐和岗位动态订阅。未选的条件不限。")}
         <form data-form="settings" class="panel stack">
             <div class="two">
                 <label>目标岗位关键词<input name="keywords" value="${p.keywords?.join("，")}" placeholder="后端，Java，服务端"></label>
@@ -286,19 +294,19 @@ function settings() {
             <details><summary>指定技能（所选技能需全部出现）</summary>${checks("skills",state.skills.map(k=>[k,k]))}</details>
             <label>最低匹配度（%）<input type="number" name="threshold" min="0" max="100" value="${p.threshold||0}" required></label>
             <label class="inline"><input type="checkbox" name="subscribe" value="1" ${p.subscribe?"checked":""}>每天在站内接收符合条件的新增岗位</label>
-            <small>只在有新增岗位时生成消息，设置最低匹配度后需要先保存简历。</small>
+            <small>推送新岗位、信息变更、明确截止提醒和收藏岗位状态变化，设置最低匹配度后需要先保存简历。</small>
             <div><button class="button button-primary">保存偏好</button>　<a href="#recommend">查看推荐</a></div>
         </form>`);
 }
 function inbox(data) {
-    draw(hub,html`${header("最近 30 条岗位订阅消息，点击岗位名称查看详情。")}
+    draw(hub,html`${header("最近 30 条岗位订阅消息，点击在招岗位名称查看详情。")}
         <div class="spread"><a href="#settings">${state.preferences.subscribe?"管理已开启的岗位订阅":"设置岗位订阅"}</a>${state.unread?action("read","全部标为已读"):""}</div>
-        ${data.messages.length?data.messages.map(m=>html`<details class="panel" ${!m.is_read?"open":""}><summary>${m.day}　新增 ${m.jobs.length} 个符合偏好的岗位 ${m.is_read?"":" · 未读"}</summary>
+        ${data.messages.length?data.messages.map(m=>html`<details class="panel" ${!m.is_read?"open":""}><summary>${m.day}　${m.jobs.length} 条岗位动态 ${m.is_read?"":" · 未读"}</summary>
             ${m.jobs.map(j=>jobCard(j))}</details>`):empty("暂无消息。你可以先填写目标岗位和工作城市。","#settings","设置偏好")}`);
     bindCards(data.messages.flatMap(m=>m.jobs));
 }
 function recommend(data) {
-    draw(hub,html`${header("按求职偏好、简历技能与求职意向初筛，再对候选岗位逐个计算匹配度。")}
+    draw(hub,html`${header("结合求职偏好、简历技能、收藏及投递记录排序，匹配度单独计算。")}
         <div class="spread"><a href="#settings">调整推荐偏好</a><a href="#board">比较收藏的岗位</a></div>
         ${!data.has_resume?needResume():data.jobs.length?html`<section class="panel">
         <p>展示最多 20 个岗位。绿色表示简历已体现的技能，分数反映岗位要求覆盖程度。</p>
@@ -433,6 +441,45 @@ function notebook(data) {
         ${rows.map(r=>html`<article class="panel stack"><div class="spread"><h2>${r.label}</h2>${action("delete-"+r.id,"删除","danger")}</div>
         <small>${r.created}</small><p class="preserve">${r.payload.text}</p></article>`)}`);
 }
+function smartPage(){
+    draw(hub,html`${header("描述想找的工作，结合简历与收藏投递记录筛选合适岗位。")}
+    <form class="panel stack" data-form="smart">
+      <label>求职需求<textarea rows="3" maxlength="240" name="q" required placeholder="例如：北京或上海的后训练实习，2028 届，偏好 Python 和大模型微调"></textarea></label>
+      <div class="spread"><label><input type="checkbox" name="ai" value="1"> 让 AI 规划搜索和对比（将发送上方文字，请勿填写联系方式）</label>
+      <button class="button button-primary">搜索并匹配</button></div>
+      <small>默认在站内解析，搜索结果按岗位文本、技能相关性和简历覆盖度综合排序。未注明届别的岗位需自行核实。</small>
+    </form><section id="smart-result" aria-live="polite"></section>`);
+}
+async function smartResults(f,data){
+    const area=$("#smart-result");
+    draw(area,html`<div class="panel">正在解析需求并匹配岗位…</div>`);
+    let res;
+    try {res=await post("discover",data);}
+    catch (err){if(area.isConnected)draw(area,html`<p class="panel">${err.message}</p>`);return;}
+    if(!f.isConnected)return;
+    const x=res.filters, info=[res.rerank&&"BGE 精排",...x.cities,...x.companies,...x.keywords,...x.exclude.map(v=>"排除 "+v),{intern:"实习",campus:"校招",social:"社招"}[x.kind],x.days&&"近 "+x.days+" 天",x.year&&x.year+" 届"].filter(Boolean);
+    draw(area,html`<div class="panel">
+      <div class="spread"><strong>${x.ai?"AI 解析":data.has("ai")?"AI 不可用，已用站内解析":"站内解析"} · ${res.jobs.length} 个候选</strong><a href="#board">投递工作台</a></div>
+      ${tags(info)}<small>展示最多 ${x.limit} 条 · 分数为简历要求覆盖率。日期优先使用发布日期，缺失时使用首次收录日期。</small>
+      ${res.gaps?.length?html`<p>简历待核对 · ${res.gaps.map(([k,n])=>k+"（"+n+" 岗）").join("、")}</p>`:""}
+      ${res.compare?html`<div class="table-wrap"><table><thead><tr><th>岗位</th><th>简历覆盖</th><th>待核对</th></tr></thead><tbody>${res.jobs.map(j=>html`<tr><td>${jobLabel(j)}</td><td>${score(j.score)}</td><td>${j.missing.join("、")}</td></tr>`)}</tbody></table></div>`:""}
+      ${res.jobs.length?res.jobs.map(j=>jobCard(j)):empty("没有匹配岗位。尝试减少地点、时间或技能限制。")}
+    </div>`);
+    bindCards(res.jobs);
+}
+async function showArchive(id){
+    const r=await get("archive/"+id),j=r.job;
+    if(view!=="board" && view!=="calendar")return;
+    draw(editor,html`<section class="stack"><div class="spread"><h2 id="edit-title">投递快照</h2>${action("dismiss","关闭")}</div>
+       <strong>${jobLabel(j)}</strong><small>${r.created} · ${r.label} ${r.version>0?"#"+r.version:r.revision?"修订 "+r.revision:""}</small>
+       <details open><summary>当时的职责和要求</summary><p class="preserve">${j.responsibilities}</p><p class="preserve">${j.requirements}</p></details>
+       <h3>面试准备</h3>${r.has_resume?tags(j.skills,"positive"):html`<small>未绑定可用的简历版本，仅根据岗位生成提纲。</small>`}
+       ${r.plan.map(v=>html`<p>${v}</p>`)}
+       ${r.practice.map(v=>html`<details><summary>${v.question}</summary><p>${v.answer}</p><p>${v.feedback}</p></details>`)}
+    </section>`);
+    editor.querySelector("button").onclick=()=>editor.close();editor.showModal();
+}
+
 async function render() {
     const current=++generation;
     const route=location.hash.slice(1);
@@ -454,6 +501,7 @@ async function render() {
         await refresh();
         if (current!==generation || hub.hidden) return;
         if (["board","calendar"].includes(view)) return board();
+        if(view==="smart")return smartPage();
         if (view==="settings") {
             if (companyFilter.options.length<=1) await loadCompanies();
             if (current===generation) settings();
@@ -519,6 +567,12 @@ async function handle(button) {
     if (!act) return;
     const [type,n]=act.split("-");
     const id=Number(n);
+    if(type==="archive")return showArchive(id);
+    if(type==="changes"){
+        const result=await get("changes?"+new URLSearchParams(JSON.parse(button.dataset.ref)));
+        if(button.isConnected)draw(button.parentElement,result.entries.length?result.entries.map(row=>html`<details><summary>${row.stamp.slice(0,10)} · ${row.kind}</summary><p class="preserve">${row.body}</p></details>`):html`<small>暂未记录到变更</small>`);
+        return;
+    }
     if (type==="edit") return editTrack(state.jobs.find(j=>j.id===id));
     if (type==="clear") {selected.clear();return board();}
     if (type==="collapse") return $("#comparison").replaceChildren();
@@ -558,6 +612,7 @@ async function handle(button) {
 async function submit(f) {
     const kind=f.dataset.form;
     const data=new FormData(f);
+    if(kind==="smart")return smartResults(f,data);
     if (kind==="settings") {
         await post("preferences",data);notify("求职偏好已保存");return render();
     }

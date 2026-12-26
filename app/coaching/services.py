@@ -1,17 +1,14 @@
-"""Resume tailoring, interview coaching and Word export."""
-import io
+"""AI 教练服务：简历定制、面试模拟。"""
 import logging
 import re
 from copy import deepcopy
-from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import current_app
 
-from .auth import allow_attempt
-from .match_llm import redact, refine_suggestions, request_json
-from .match_rules import EVIDENCE_SECTIONS, analyze_job, clauses, terms
-from .resume_parser import PERSONAL_FIELDS, SECTION_FIELDS
+from ..core.security import allow_attempt
+from ..matching.llm import redact, refine_suggestions, request_json
+from ..matching.rules import EVIDENCE_SECTIONS, analyze_job, clauses, terms
+from ..resumes.parser import SECTION_FIELDS
 
 
 def ask(instruction, data):
@@ -76,33 +73,3 @@ def interview(profile, job, point, question, answer):
                     **{k:result[k].replace("**", "")[:800] for k in ("feedback","example","followup")})
     return dict(ai=False,score=None,scores=[],feedback="AI 暂时不可用，本次未评分。请核对回答是否说明了背景、行动和结果。",
                 example="先说约束和个人职责，再比较方案，最后给出可复现的验证步骤。",followup="方案在什么情况下会失效？还有哪些替代方案？")
-
-
-def word_file(profile):
-    lines = []
-    def add(text,size,bold=False):
-        for line in text.splitlines():
-            safe = escape(re.sub(r"[\x00-\x08\x0b-\x1f]", "",line))
-            lines.append(f'<w:p><w:pPr><w:spacing w:after="100"/></w:pPr><w:r><w:rPr>'
-                         f'<w:rFonts w:eastAsia="微软雅黑"/><w:sz w:val="{size}"/>'
-                         + ('<w:b/><w:color w:val="163D77"/>' if bold else '')
-                         + f'</w:rPr><w:t xml:space="preserve">{safe}</w:t></w:r></w:p>')
-    person = profile["personal"]
-    add(person.get("name","个人简历"),36,True)
-    add("    ".join(person[k] for k in PERSONAL_FIELDS if k!="name" and k in person),21)
-    for key,labels in SECTION_FIELDS.items():
-        if key in profile["sections"]:
-            add(labels[0],26,True)
-            for entry in profile["sections"][key]:
-                add(entry,21)
-    buf = io.BytesIO()
-    with ZipFile(buf,"w",ZIP_DEFLATED) as doc:
-        doc.writestr("[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-                     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        doc.writestr("_rels/.rels",'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        doc.writestr("word/document.xml",'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
-                     + "".join(lines) + '</w:body></w:document>')
-    buf.seek(0)
-    return buf

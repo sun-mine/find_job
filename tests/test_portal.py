@@ -10,8 +10,8 @@ from uuid import uuid4
 import pymysql
 
 from app import create_app
-from app.db import ensure_resume_schema
-from app.match_rules import analyze_job
+from app.resumes.repository import ensure_resume_schema
+from app.matching.rules import analyze_job
 from crawl_jobs import UPSERT_JOB
 from job_schema import ensure_job_schema
 

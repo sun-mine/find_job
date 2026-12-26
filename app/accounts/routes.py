@@ -1,8 +1,5 @@
-from ipaddress import ip_address
-from secrets import compare_digest, token_urlsafe
-from threading import Lock
-from time import monotonic
-from urllib.parse import urlsplit
+"""登录、注册与账号管理的路由层。"""
+from secrets import token_urlsafe
 
 import click
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
@@ -10,62 +7,14 @@ from pymysql import MySQLError
 from pymysql.err import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .db import DatabaseConfigurationError, create_account, get_db, is_superadmin
+from ..core.database import DatabaseConfigurationError
+from ..core.security import allow_attempt, allowed_transport, csrf_valid
+from . import repository
+from .services import USERNAME_LIMIT, new_account_error
 
 
 auth = Blueprint("auth", __name__)
-LOCAL_ADDRESSES = {"127.0.0.1", "::1"}
-LOCAL_HOSTS = LOCAL_ADDRESSES | {"localhost"}
-USERNAME_LIMIT = 50
 DUMMY_HASH = generate_password_hash(token_urlsafe())
-ATTEMPT_LIMIT = 12
-attempts_lock = Lock()
-attempts = {}
-attempts_window = -1
-
-
-def allowed_transport():
-    if request.is_secure:
-        return True
-    try:
-        host = urlsplit(f"//{request.host}").hostname
-    except ValueError:
-        return False
-    return host in LOCAL_HOSTS and request.remote_addr in LOCAL_ADDRESSES
-
-
-def login_client_address():
-    address = request.remote_addr or ""
-    if request.is_secure and address in LOCAL_ADDRESSES and request.access_route:
-        try:
-            return str(ip_address(request.access_route[-1]))
-        except ValueError:
-            pass
-    return address
-
-
-def allow_attempt(operation="auth"):
-    global attempts_window
-
-    address = (operation, login_client_address())
-    with attempts_lock:
-        window = int(monotonic() // 60)
-        if window != attempts_window:
-            attempts.clear()
-            attempts_window = window
-        if address not in attempts and len(attempts) >= 4096:
-            return False
-        count = attempts.get(address, 0)
-        if count >= ATTEMPT_LIMIT:
-            return False
-        attempts[address] = count + 1
-        return True
-
-
-def csrf_valid():
-    expected = session.get("csrf_token")
-    submitted = request.form.get("csrf_token", "")
-    return bool(expected) and compare_digest(expected.encode(), submitted.encode())
 
 
 def login_page(error=None, status=200, username="", available=True):
@@ -107,9 +56,7 @@ def login():
     if not (0 < len(username) <= USERNAME_LIMIT and password):
         return login_page("请输入有效的用户名和密码。", 400, username[:USERNAME_LIMIT])
 
-    with get_db().cursor() as cursor:
-        cursor.execute("SELECT id, username, password_hs FROM users WHERE username = %s", (username,))
-        user = cursor.fetchone()
+    user = repository.find_user(username)
     password_hash = user["password_hs"] if user else DUMMY_HASH
     try:
         password_matches = check_password_hash(password_hash, password)
@@ -136,14 +83,6 @@ def logout():
     return redirect(url_for("index"), code=303)
 
 
-def new_account_error(username, password):
-    if not 0 < len(username) <= USERNAME_LIMIT:
-        return f"用户名长度须为 1 至 {USERNAME_LIMIT} 个字符。"
-    if not password:
-        return "请输入密码。"
-    return None
-
-
 def account_page(error=None, status=200, username=""):
     return render_template(
         "admin.html", registering=request.endpoint == "auth.register", error=error, username=username,
@@ -156,7 +95,7 @@ def admin():
     user_id = session.get("user_id")
     if not user_id:
         return redirect(url_for("auth.login"))
-    if not is_superadmin(user_id):
+    if not repository.is_superadmin(user_id):
         abort(403, "此页面仅向超级管理员开放。")
     return account_form()
 
@@ -186,7 +125,7 @@ def account_form(*, registering=False):
     if password != request.form.get("password_confirmation"):
         return account_page("两次输入的密码不一致。", 400, username)
     try:
-        user_id = create_account(username, generate_password_hash(password))
+        user_id = repository.create_account(username, generate_password_hash(password))
     except IntegrityError as error:
         if error.args[0] == 1062:
             return account_page("该用户名已存在。", 409, username)
@@ -213,7 +152,7 @@ def create_cli_account(username, *, superadmin=False):
         raise click.ClickException(error)
 
     try:
-        create_account(username, generate_password_hash(password), superadmin=superadmin)
+        repository.create_account(username, generate_password_hash(password), superadmin=superadmin)
     except IntegrityError as error:
         if error.args[0] == 1062:
             raise click.ClickException("该用户名已存在。") from error
