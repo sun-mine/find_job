@@ -1,9 +1,10 @@
 """网申助手侧栏接口的路由层。"""
 import json
+from ..career.archive import update
 
 from flask import render_template, request, session
 
-from ..career.repository import run
+from ..career.repository import records, run
 from ..career.routes import STALE, career, integer, target, uid
 from ..career.services import STAGES
 from ..coaching.services import ask
@@ -78,10 +79,10 @@ def assistant(action):
         with get_db().cursor() as cursor:
             cursor.execute("""INSERT INTO job_tracks (user_id,source,source_job_id,notes)
                VALUES (%s,%s,%s,'') ON DUPLICATE KEY UPDATE id=id""", keys)
-        count, _ = run("""UPDATE job_tracks SET stage='applied',applied_on=CURRENT_DATE,
+        count = update(uid(),None,"""UPDATE job_tracks SET stage='applied',applied_on=CURRENT_DATE,
                           resume_label=%s,revision=revision+1 WHERE user_id=%s AND source=%s
                           AND source_job_id=%s AND stage IN ('saved','ready') AND applied_on IS NULL""",
-                       (label[:100], *keys), write=True)
+                       (label[:100], *keys), applied=True,ref=keys,version=version)
         return {"changed": bool(count)}
 
     question = request.form.get("question", "").strip()

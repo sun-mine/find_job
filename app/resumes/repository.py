@@ -57,7 +57,7 @@ def save_resume(user_id, version, profile):
                 """, (payload, user_id, version))
             saved = cursor.rowcount == 1
             if saved and not profile:
-                cursor.execute("DELETE FROM career_records WHERE user_id=%s AND kind IN ('version','practice','plan','autofill')", (user_id,))
+                cursor.execute("DELETE FROM career_records WHERE user_id=%s AND (kind IN ('version','practice','plan','autofill') OR kind LIKE 'jd:%%')", (user_id,))
                 cursor.execute("DELETE FROM career_digest WHERE user_id=%s", (user_id,))
         connection.commit()
     except IntegrityError as error:

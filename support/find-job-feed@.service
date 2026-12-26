@@ -1,0 +1,9 @@
+[Unit]
+Description=Synchronize recruitment feed %i
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/find-job-crawler/mysql.env
+ExecStart=/bin/sh /opt/find-job-crawler/run-feed.sh %i
+TimeoutStartSec=90min

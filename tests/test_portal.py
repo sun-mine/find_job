@@ -10,8 +10,8 @@ from uuid import uuid4
 import pymysql
 
 from app import create_app
-from app.matching.rules import analyze_job
 from app.resumes.repository import ensure_resume_schema
+from app.matching.rules import analyze_job
 from crawl_jobs import UPSERT_JOB
 from job_schema import ensure_job_schema
 
@@ -32,8 +32,11 @@ class PortalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         port = int(os.environ["FIND_JOB_TEST_PORT"])
+        user = os.environ.get("FIND_JOB_TEST_USER", "root")
+        password = os.environ.get("FIND_JOB_TEST_PASSWORD", "")
         db = "find_job_test_" + uuid4().hex
-        cls.connection = pymysql.connect(host="127.0.0.1", port=port, user="root", charset="utf8mb4")
+        cls.connection = pymysql.connect(host="127.0.0.1", port=port, user=user,
+                                         password=password, charset="utf8mb4")
         cls.addClassCleanup(cls.connection.close)
         with cls.connection.cursor() as c:
             c.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4")
@@ -46,8 +49,8 @@ class PortalTest(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.directory = Path(directory.name)
         cls.app = create_app(dict(TESTING=True, SECRET_KEY="tests", MYSQL_DATABASE=db, MYSQL_PORT=port,
-                                  MYSQL_HOST="127.0.0.1", MYSQL_USER="root", MYSQL_PASSWORD="", CUSTOM_API_KEY="",
-                                  RESUME_DIR=directory.name, SESSION_COOKIE_SECURE=False))
+                                  MYSQL_HOST="127.0.0.1", MYSQL_USER=user, MYSQL_PASSWORD=password,
+                                  CUSTOM_API_KEY="", RESUME_DIR=directory.name, SESSION_COOKIE_SECURE=False))
         with cls.app.app_context():
             ensure_resume_schema()
 

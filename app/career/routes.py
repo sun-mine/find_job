@@ -4,6 +4,8 @@ import re
 from datetime import date, datetime, timedelta
 
 import click
+from .archive import update
+from ..core.security import allow_attempt
 from flask import Blueprint, request, send_file, session
 
 from ..coaching.docx import word_file
@@ -81,7 +83,7 @@ def change():
     keys = (uid(),integer("id"),integer("revision"))
     condition = " WHERE user_id=%s AND id=%s AND revision=%s"
     if request.form.get("action") == "remove":
-        count,_ = repository.run("DELETE FROM job_tracks"+condition,keys,write=True)
+        count = update(uid(),keys[1],"DELETE FROM job_tracks"+condition,keys,remove=True)
     else:
         stage = request.form.get("stage","")
         notes = request.form.get("notes","").strip()
@@ -95,9 +97,9 @@ def change():
                 raise ValueError
         except ValueError:
             return {"error":"日期或时间无效。"},400
-        count,_ = repository.run("""UPDATE job_tracks SET stage=%s,notes=%s,resume_label=%s,
+        count = update(uid(),keys[1],"""UPDATE job_tracks SET stage=%s,notes=%s,resume_label=%s,
                         applied_on=%s,next_at=%s,revision=revision+1""" + condition,
-                      (stage,notes,label,applied,when,*keys),write=True)
+                      (stage,notes,label,applied,when,*keys),applied=stage in {"applied","exam","interview","offer","rejected"} or bool(applied))
     if not count:
         return {"error":STALE},409
     return {"ok":True}
@@ -143,7 +145,7 @@ def recommend():
     profile,_ = profile_for_user()
     if not has_match_sections(profile):
         return {"jobs":[],"has_resume":False}
-    return {"jobs":recommendations(repository.prefs(uid()),profile),"has_resume":True}
+    return {"jobs":recommendations(repository.prefs(uid()),profile,user=uid()),"has_resume":True}
 
 
 @career.get("/messages")
@@ -322,10 +324,13 @@ def refresh(index_only):
         if settings["threshold"] and not has_match_sections(profile):
             continue
         results = recommendations(settings,profile,day=today)
-        if not results:
-            continue
         messages = [{k:j[k] for k in ("company","title","city","source","source_job_id","recruitment_label","score")}
                     for j in results]
+        from .alerts import alerts
+        changes=alerts(user,settings,profile,today)
+        merged={(v['source'],v['source_job_id']):v for v in messages+changes}
+        messages=[merged[k] for k in sorted(merged)]
+        if not messages:continue
         close_db(None)
         _,current = lock_resume(user)
         if current==revision and repository.prefs(user)==settings:
@@ -333,3 +338,41 @@ def refresh(index_only):
                    ON DUPLICATE KEY UPDATE is_read=IF(jobs=VALUES(jobs),is_read,0),jobs=VALUES(jobs)""",
                 (user,today,json.dumps(messages,ensure_ascii=False)),write=True)
         close_db(None)
+
+@career.post('/discover')
+def discover():
+    from ..discovery import search
+    import sqlite3
+    query=request.form.get('q','').strip()
+    if not 1<=len(query)<=240:return {'error':'请填写 1 至 240 字的求职需求。'},400
+    if not allow_attempt('discover'):return {'error':'搜索过于频繁，请稍后重试。'},429
+    profile,_=profile_for_user()
+    close_db(None)
+    try:return search(uid(),profile,query,request.form.get('ai')=='1')
+    except sqlite3.Error:return {'error':'智能索引正在更新，请先使用常规找岗位。'},503
+
+@career.get('/archive/<int:track>')
+def archive_job(track):
+    from ..discovery import plan
+    rows=repository.records(uid(),'jd:'+str(track),detail=True)
+    if not rows:return {'error':'没有投递时快照。历史投递不会用当前岗位倒填。'},404
+    row=rows[0]
+    data=row['payload']
+    job=data['job']
+    report=analyze_job(job,data['resume'])
+    job['skills']=report['strengths']
+    job['missing']=report['missing']
+    return dict(job=job,label=row['label'],created=row['created'],version=data['version_id'],
+      revision=data['revision'],plan=plan(job),has_resume=bool(data['resume']),
+      practice=[x['payload'] for x in repository.records(uid(),'practice',detail=True)
+        if all(x['payload'].get(k)==job[k] for k in ['source','source_job_id'])][:10])
+
+@career.get('/changes')
+def changes():
+    from ..catalog import reader
+    from contextlib import closing
+    if not allow_attempt('changes'):return {'error':'请稍后再试。'},429
+    with closing(reader()) as db:
+        rows=db.execute("""SELECT stamp,kind,substr(body,1,5000) AS body FROM events
+        WHERE source=? AND job=? ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
+        return {'entries':[dict(r) for r in rows]}

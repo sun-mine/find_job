@@ -5,10 +5,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>互联网招聘</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='assistant1') }}">
-    <script src="{{ url_for('static', filename='jobs.js', v='assistant1') }}" defer></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='career.css', v='assistant1') }}">
-    <script src="{{ url_for('static', filename='career.js', v='assistant1') }}" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='smart261226b') }}">
+    <script src="{{ url_for('static', filename='jobs.js', v='smart261226b') }}" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='career.css', v='smart261226b') }}">
+    <script src="{{ url_for('static', filename='career.js', v='smart261226b') }}" defer></script>
 </head>
 <body data-logo-url="{{ url_for('static', filename='logos/') }}" data-jobs-url="{{ url_for('jobs') }}" data-companies-url="{{ url_for('companies') }}"
       {% if match_job %}data-match-source="{{ match_job.match_source }}" data-match-job-id="{{ match_job.match_job_id }}"
@@ -40,6 +40,7 @@
             <h1>发现技术岗位</h1>
             <p>实习、校招和社招<span>每天中午 12 点更新</span></p>
         </div>
+        <div class="smart-link"><a href="#smart">智能求职助手 →</a><span>用一句话找岗位，查看简历匹配与面试建议</span></div>
         <form id="job-filters" class="filters" role="search" aria-label="筛选岗位">
             <div class="search-fields">
                 <label>{{ icon('search') }}

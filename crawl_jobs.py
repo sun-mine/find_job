@@ -1,3 +1,4 @@
+import progress
 import argparse
 import getpass
 import os
@@ -49,6 +50,14 @@ def run_feed(connection, feed, name, limit, selected_type, selected_category):
     failed = False
     batch = []
     saved = complete = technical = skipped = 0
+    def flush_page():
+        nonlocal saved
+        if batch:
+            save_jobs(connection,batch)
+            saved+=len(batch)
+            batch.clear()
+    if progress.current.get():
+        progress.current.get().flush=flush_page
     print(f"开始抓取{name}。", flush=True)
     try:
         for job in feed:
@@ -130,12 +139,25 @@ def run_sources(connection, source, limit, recruitment_type, category):
             else:
                 continue
             selected_type = "all" if recruitment_type == "all" and channel == "social" else channel
-            saved, had_error = run_feed(connection, feed, f"{name} {RECRUITMENT_TYPES[channel]}",
-                                        limit, selected_type, category)
+            root=os.getenv('CRAWL_STATE_DIR')
+            cp=None
+            if root and connection and limit is None and category=='技术' and key!='bytedance':
+                cp=progress.Checkpoint(Path(root)/f'{key}-{channel}-{selected_type}.json')
+                if cp.resumed:
+                    complete.discard(key)
+                    print(f'{name} 断点恢复，第 {cp.page} 页；跳过本轮下线判断。',flush=True)
+            token=progress.current.set(cp)
+            try:
+                saved, had_error = run_feed(connection, feed, f"{name} {RECRUITMENT_TYPES[channel]}",
+                                            limit, selected_type, category)
+                if cp and not had_error:cp.finish()
+            finally:
+                progress.current.reset(token)
             total_jobs += saved
             failed |= had_error
             if had_error or not saved:
                 complete.discard(key)
+    complete.discard("bytedance")  # Related positions only, never a complete source scan.
     if complete:
         check_missing(connection, started, complete)
     print(f"合计{action} {total_jobs} 条岗位。", flush=True)
