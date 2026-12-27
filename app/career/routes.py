@@ -11,7 +11,8 @@ from flask import Blueprint, request, send_file, session
 from ..coaching.docx import word_file
 from ..coaching.services import ask, interview, points, tailor
 from ..core.database import close_db
-from ..core.security import allow_attempt, allowed_transport, csrf_valid
+from ..recommend.feedback import RECEIPT, observe, save
+from ..core.security import allowed_transport, csrf_valid
 from ..matching.rules import ALIASES, analyze_job, has_match_sections
 from ..matching.services import valid_job_ref
 from ..portal.repository import get_job, refresh_skills
@@ -73,9 +74,18 @@ def save_job():
     job = target()
     if not job:
         return {"error":"岗位已下线或不存在。"},404
-    repository.run("""INSERT INTO job_tracks (user_id,source,source_job_id,notes) VALUES (%s,%s,%s,'')
-        ON DUPLICATE KEY UPDATE id=id""",(uid(),job["source"],job["source_job_id"]),write=True)
+    save(uid(),job,request.form.get("receipt",""))
     return {"ok":True}
+
+
+@career.post("/feedback")
+def feedback():
+    receipt = request.form.get("receipt","")
+    event = request.form.get("event","")
+    if event not in {"seen","click"} or not RECEIPT.fullmatch(receipt):
+        return {"error":"无效反馈。"},400
+    observe(uid(),receipt,event=="click")
+    return "",204
 
 
 @career.post("/track")
@@ -143,9 +153,8 @@ def preferences():
 @career.get("/recommend")
 def recommend():
     profile,_ = profile_for_user()
-    if not has_match_sections(profile):
-        return {"jobs":[],"has_resume":False}
-    return {"jobs":recommendations(repository.prefs(uid()),profile,user=uid()),"has_resume":True}
+    from ..recommend.pipeline import recommend_for
+    return recommend_for(uid(), profile, repository.prefs(uid()))
 
 
 @career.get("/messages")
@@ -342,14 +351,13 @@ def refresh(index_only):
 @career.post('/discover')
 def discover():
     from ..discovery import search
-    import sqlite3
     query=request.form.get('q','').strip()
     if not 1<=len(query)<=240:return {'error':'请填写 1 至 240 字的求职需求。'},400
     if not allow_attempt('discover'):return {'error':'搜索过于频繁，请稍后重试。'},429
     profile,_=profile_for_user()
     close_db(None)
-    try:return search(uid(),profile,query,request.form.get('ai')=='1')
-    except sqlite3.Error:return {'error':'智能索引正在更新，请先使用常规找岗位。'},503
+    return search(uid(),profile,query,request.form.get('ai')=='1')
+
 
 @career.get('/archive/<int:track>')
 def archive_job(track):
@@ -369,10 +377,8 @@ def archive_job(track):
 
 @career.get('/changes')
 def changes():
-    from ..catalog import reader
-    from contextlib import closing
+    from ..portal.repository import query
     if not allow_attempt('changes'):return {'error':'请稍后再试。'},429
-    with closing(reader()) as db:
-        rows=db.execute("""SELECT stamp,kind,substr(body,1,5000) AS body FROM events
-        WHERE source=? AND job=? ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
-        return {'entries':[dict(r) for r in rows]}
+    rows=query("""SELECT stamp,kind,substr(body,1,5000) AS body FROM search_events
+    WHERE source=%s AND job=%s ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
+    return {'entries':[dict(r) for r in rows]}

@@ -47,9 +47,10 @@ def ranked(rows, profile):
 
 
 def recommendations(settings, profile, day=None,user=None):
-    from ..discovery import interests
-    bias=interests(user,profile) if user else {}
-    weights={}
+    if not day:
+        from ..recommend.pipeline import recommend_for
+        return recommend_for(user,profile,settings)["jobs"]
+    # Subscriptions include every matching new job, independent of the Top 10 UI.
     known = set().union(*(entry[2] for entry in resume_evidence(profile)))
     target = profile.get("personal", {}).get("target_role", "")
     today = datetime.now(CN).date()
@@ -68,11 +69,9 @@ def recommendations(settings, profile, day=None,user=None):
         overlap = len(known & tags)
         priority = overlap / max(1, len(tags)) ** 0.5 + 2 * bool(target and target in job["title"])
         priority += 0.2 * (job["added_on"] == today)
-        affinity=sum(bias.get(w.lower(),0) for w in tags)/max(1,len(tags))**.5
-        weights[job["source"],job["source_job_id"]]=affinity
-        candidates.append((priority+affinity, job))
+        candidates.append((priority, job))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
-    shortlist = [j for _, j in candidates[:40 if not day else len(candidates)]]
+    shortlist = [j for _, j in candidates]
     results = []
     for start in range(0, len(shortlist), 40):
         group = shortlist[start:start + 40]
@@ -80,8 +79,8 @@ def recommendations(settings, profile, day=None,user=None):
             [(j["source"], j["source_job_id"]) for j in group]), profile)["jobs"])
     threshold = settings.get("threshold", 0)
     filtered = [r for r in results if (r["score"] or 0) >= threshold]
-    filtered.sort(key=lambda r: (r["score"] is None, -((r["score"] or 0)+4*weights.get((r["source"],r["source_job_id"]),0)-3*bool(r["gates"])), r["source"], r["source_job_id"]))
-    return filtered if day else filtered[:20]
+    filtered.sort(key=lambda r: (r["score"] is None, -((r["score"] or 0)-3*bool(r["gates"])), r["source"], r["source_job_id"]))
+    return filtered
 
 
 def market(days):

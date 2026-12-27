@@ -96,7 +96,7 @@ function bindSave(button,job) {
         if (saved) return editTrack(saved);
         button.disabled = true;
         try {
-            await post("save",ref(job));
+            await post("save",{...ref(job),receipt:job.receipt||""});
             await refresh();
             if (dialog.open) $("#detail-save").focus();
             else notify("已收藏到投递工作台");
@@ -201,9 +201,30 @@ function jobCard(j, compare=false) {
         ${compare?action("edit-"+j.id,"管理投递"):html`<button class="save-job" data-save="${key(j)}"></button>`}
     </article>`;
 }
+let visibility;
 function bindCards(jobs) {
+    visibility?.disconnect();
+    const report = (card,event) => {
+        const body = new URLSearchParams({event,receipt:card.dataset.receipt,csrf_token:csrfToken});
+        fetch(api+"feedback",{method:"POST",body,keepalive:true}).catch(()=>{});
+    };
+    visibility = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting || !entry.target.isConnected) continue;
+            report(entry.target,"seen");
+            visibility.unobserve(entry.target);
+        }
+    });
     const map = new Map(jobs.map(j=>[key(j),j]));
-    hub.querySelectorAll("[data-save]").forEach(b=>bindSave(b,map.get(b.dataset.save)));
+    hub.querySelectorAll("[data-save]").forEach(b=>{
+        const job=map.get(b.dataset.save);
+        bindSave(b,job);
+        if (!job?.receipt) return;
+        const card=b.closest(".track");
+        card.dataset.receipt=job.receipt;
+        visibility.observe(card);
+        card.querySelector(".title-link")?.addEventListener("click",()=>report(card,"click"),{once:true});
+    });
 }
 async function compare() {
     if (!selected.size) return notify("请先勾选要比较的岗位。");
@@ -308,8 +329,8 @@ function inbox(data) {
 function recommend(data) {
     draw(hub,html`${header("结合求职偏好、简历技能、收藏及投递记录排序，匹配度单独计算。")}
         <div class="spread"><a href="#settings">调整推荐偏好</a><a href="#board">比较收藏的岗位</a></div>
-        ${!data.has_resume?needResume():data.jobs.length?html`<section class="panel">
-        <p>展示最多 20 个岗位。绿色表示简历已体现的技能，分数反映岗位要求覆盖程度。</p>
+        ${data.jobs.length?html`<section class="panel">
+        <p>展示最多 10 个岗位。${data.has_resume?"绿色表示简历已体现的技能，分数反映岗位要求覆盖程度。":"可补充简历以查看岗位要求覆盖率。"}</p>
         ${data.jobs.map(j=>jobCard(j))}</section>`:empty("暂时没有符合这些条件的岗位。","#settings","调整条件")}`);
     bindCards(data.jobs);
 }

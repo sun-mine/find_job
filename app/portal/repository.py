@@ -148,5 +148,9 @@ def refresh_skills():
         with get_db().cursor() as cursor:
             cursor.executemany("""UPDATE recruitment_jobs SET skill_tags=%s,requirement_tags=%s
                 WHERE source=%s AND source_job_id=%s AND last_seen_at=%s AND skill_tags IS NULL""", updates)
+            cursor.execute("SHOW COLUMNS FROM recruitment_jobs LIKE 'search_hash'")
+            if cursor.fetchone():
+                from ..catalog import refresh_terms
+                refresh_terms(cursor, [(r["source"],r["source_job_id"]) for r in rows])
         get_db().commit()
         count += len(rows)

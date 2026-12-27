@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='smart261226b') }}">
     <script src="{{ url_for('static', filename='jobs.js', v='smart261226b') }}" defer></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='career.css', v='smart261226b') }}">
-    <script src="{{ url_for('static', filename='career.js', v='smart261226b') }}" defer></script>
+    <script src="{{ url_for('static', filename='career.js', v='recommend1') }}" defer></script>
 </head>
 <body data-logo-url="{{ url_for('static', filename='logos/') }}" data-jobs-url="{{ url_for('jobs') }}" data-companies-url="{{ url_for('companies') }}"
       {% if match_job %}data-match-source="{{ match_job.match_source }}" data-match-job-id="{{ match_job.match_job_id }}"

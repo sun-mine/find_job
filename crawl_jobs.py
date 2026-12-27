@@ -42,6 +42,19 @@ def save_jobs(connection, jobs):
     if connection is not None and jobs:
         with connection.cursor() as cursor:
             cursor.executemany(UPSERT_JOB, [astuple(job) for job in jobs])
+        from pymysql.cursors import DictCursor
+        with connection.cursor(DictCursor) as cursor:
+            cursor.execute("SHOW COLUMNS FROM recruitment_jobs LIKE 'search_hash'")
+            if cursor.fetchone():
+                # A standalone crawler may only have the minimal crawler dependencies.
+                try:
+                    from app.catalog import refresh_terms
+                except ModuleNotFoundError as error:
+                    if error.name not in {"app", "flask", "pypdf", "defusedxml"}:
+                        raise
+                    print("未安装 Web 依赖，分词将在定时索引任务中补齐。", file=sys.stderr)
+                else:
+                    refresh_terms(cursor, [(job.source, job.source_job_id) for job in jobs])
         connection.commit()
 
 

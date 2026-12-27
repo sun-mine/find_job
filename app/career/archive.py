@@ -2,6 +2,7 @@
 
 import json
 from .repository import run, records
+from ..recommend.feedback import action
 from ..core.database import get_db
 from ..resumes.repository import get_resume
 
@@ -53,19 +54,45 @@ def update(
     db = get_db()
     try:
         with db.cursor() as c:
+            lookup = "SELECT source,source_job_id,stage,applied_on FROM job_tracks WHERE user_id=%s AND id=%s FOR UPDATE"
+            if ref:
+                c.execute(
+                    "SELECT id FROM job_tracks WHERE user_id=%s AND source=%s AND source_job_id=%s FOR UPDATE",
+                    ref,
+                )
+                found = c.fetchone()
+                if found:
+                    track = found["id"]
+            c.execute(lookup, (user, track))
+            before = c.fetchone()
             count = c.execute(sql, args)
+            if count and before:
+                changes = []
+                if remove:
+                    changes.append("removed")
+                else:
+                    c.execute(lookup, (user, track))
+                    after = c.fetchone()
+                    if (
+                        applied
+                        and not before["applied_on"]
+                        and before["stage"] in {"saved", "ready", "withdrawn"}
+                    ):
+                        changes.append("applied")
+                    if before["stage"] != after["stage"] and after["stage"] in {
+                        "interview",
+                        "withdrawn",
+                        "offer",
+                    }:
+                        changes.append(after["stage"])
+                for name in changes:
+                    action(c, user, before["source"], before["source_job_id"], name)
             if count and remove:
                 c.execute(
                     "DELETE FROM career_records WHERE user_id=%s AND kind=%s",
                     (user, "jd:" + str(track)),
                 )
             if count and applied:
-                if ref:
-                    c.execute(
-                        "SELECT id FROM job_tracks WHERE user_id=%s AND source=%s AND source_job_id=%s",
-                        ref,
-                    )
-                    track = c.fetchone()["id"]
                 freeze(user, track, version)
         db.commit()
         return count

@@ -23,7 +23,7 @@ def get_db():
             charset="utf8mb4",
             cursorclass=DictCursor,
             connect_timeout=5,
-            read_timeout=10,
+            read_timeout=config.get("MYSQL_READ_TIMEOUT", 10),
             write_timeout=10,
         )
     return g.mysql
