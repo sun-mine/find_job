@@ -2,7 +2,7 @@
 
 [打开平台](https://120.46.160.58/) · [检索评测](#检索评测) · [本地运行](#本地运行) · [Docker 发布](#docker-发布) · [运维说明](support/README.md)
 
-聚合腾讯、字节跳动、美团等 10 家企业的招聘信息。求职者可以用自然语言筛选岗位，结合简历比较岗位要求，跳转企业官网投递，再回到工作台记录进度。最近一次部署验收时，智能搜索索引覆盖 **5,890 个在招技术岗位**，数量随采集刷新变化。
+聚合腾讯、字节跳动、美团等 10 家企业的招聘信息。求职者可以用自然语言筛选岗位，结合简历比较岗位要求，跳转企业官网投递，再回到工作台记录进度。最近一次部署验收时，智能搜索索引覆盖 **5,831 个在招技术岗位**，数量随采集刷新变化。
 
 登录后打开 **智能求职助手**，可以试试这条查询。
 
@@ -26,7 +26,7 @@
 ## 搜索如何排序
 
 1. **解析与过滤**　提取城市、企业、招聘类型、届别、发布时间和排除词。启用 AI 时，服务端会核对模型返回的关键词和筛选条件。模型不可用时回退到本地规则。
-2. **两路召回**　SQLite FTS5 使用 BM25 检索标题、技能和正文，字段权重分别为 7、3、1。语义通道基于 BGE-M3 离线编码的 208 个技能和领域词做相似词扩展，再查倒排索引。当前向量粒度为技能词，未对完整岗位描述编码。
+2. **两路召回**　MySQL InnoDB 在 `recruitment_jobs` 上使用三个 FULLTEXT 索引分别检索标题（含公司）、技能和正文，字段权重分别为 7、3、1。语义通道基于 BGE-M3 离线编码的 208 个技能和领域词做相似词扩展，再查倒排索引。当前向量粒度为技能词，未对完整岗位描述编码。
 3. **融合与精排**　每路最多召回 180 条，用 RRF 按名次融合，取前 90 条加入标题和个人兴趣权重。启用本地精排服务时，对前 8 条调用 BGE-Reranker-Base INT8，将模型得分融入排序。精排超时 3 秒后沿用已有排序。
 4. **结果展示**　合并重复岗位，结合简历覆盖率和硬性要求调整顺序，展示匹配依据、待核对技能和来源链接。单次最多返回 20 条。
 
@@ -34,19 +34,7 @@
 
 ## 检索评测
 
-[评测脚本](app/eval_search.py) 按岗位关键词和城市组合构造查询，保留有相关结果的 184 条。相关集合由在招状态、城市匹配和标题包含关键词自动生成。下表取自 [原始结果](support/benchmark.jsonl) 的最后一行。
-
-| 检索方案 | Recall@10 | NDCG@10 | MRR@10 | 检索 P95 |
-| --- | ---: | ---: | ---: | ---: |
-| 关键词包含匹配，按时间排序 | 30.87% | 0.3277 | 0.3972 | 329.21 ms |
-| BM25 | 61.02% | 0.9527 | 0.9560 | **78.79 ms** |
-| 技能语义召回 | 52.51% | 0.8149 | 0.8569 | 243.22 ms |
-| RRF 融合 | 60.00% | 0.9272 | 0.9363 | 287.46 ms |
-| RRF 融合与标题加权 | **61.80%** | **0.9612** | **0.9615** | 280.15 ms |
-
-相比关键词包含匹配，融合加权的 Recall@10 提高 **30.93 个百分点**。相比单独使用 BM25，融合加权的 Recall@10 提高 **0.78 个百分点**，P95 增加 **201.36 ms**。单独使用 BM25 在这组测试中响应最快。
-
-**评测边界**　标题匹配参与了自动标注，也参与了融合加权，因此结果可能偏向标题命中的方案。基线未启用 Qwen、个人画像或交叉编码器精排。P95 只覆盖本地查询解析和检索，无法代表线上完整请求耗时或用户满意度。
+[评测脚本](app/eval_search.py) 按关键词和城市组合生成查询，以在招、城市匹配且标题包含关键词的岗位为相关集合。该规则偏向标题命中，评测不含个人画像和完整接口延迟。
 
 构建索引后，在同一终端运行以下命令可按当前岗位数据重新评测。数据变化会影响样本数量和结果。
 
@@ -56,7 +44,7 @@ JOB_RERANK_URL='' python -m app.eval_search
 
 ## 本地运行
 
-以下命令在仓库根目录执行。建议使用 Python 3.12、支持 FTS5 的 SQLite 和独立的 MySQL 开发库。
+以下命令在仓库根目录执行。建议使用 Python 3.12、独立的 MySQL 8.0 开发库。
 
 ### 1. 安装依赖
 
@@ -64,10 +52,9 @@ JOB_RERANK_URL='' python -m app.eval_search
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r app/requirements.txt
-python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE f USING fts5(body)')"
 ```
 
-### 2. 配置数据库与索引目录
+### 2. 配置数据库
 
 创建 MySQL 开发库，按 [建表说明](建表语句.md) 中的首段 SQL 创建用户表和岗位表。新建本地文件 `app/.env`，将占位值替换为实际配置。环境变量优先于文件配置，请勿提交密钥。
 
@@ -82,11 +69,9 @@ SECRET_KEY=替换为随机密钥
 
 可用 `python -c 'import secrets; print(secrets.token_hex(32))'` 生成密钥。启用大模型时另行配置 `CUSTOM_BASE_URL`、`CUSTOM_API_KEY` 和 `CUSTOM_MODEL`。
 
-以下变量由程序直接读取进程环境。新开终端时需重新激活虚拟环境并设置同一索引目录。
+首次运行 `python -m app.catalog` 需要修改岗位表、创建索引、建表和创建触发器的权限。采集和技能刷新会在写入岗位的同一事务中更新分词字段。定时任务校验在招数、刷新去重分组和技能倒排表 `search_postings`，并补齐分词。岗位更新触发器自动将历史正文和变更类型写入 `search_events`。
 
 ```sh
-export JOB_INDEX_DIR="$PWD/instance/search-index"
-mkdir -p "$JOB_INDEX_DIR"
 python crawl_jobs.py --migrate-only
 python -m flask --app app init-career
 python -m flask --app app auth create-user demo
@@ -107,7 +92,7 @@ python -m app.catalog
 python -m app
 ```
 
-打开 [本地首页](http://127.0.0.1:5000/) 登录。采集数据变化后重新执行技能刷新和索引构建。`career-refresh --index-only` 仅更新技能标签，SQLite 搜索索引由 `python -m app.catalog` 单独生成。
+打开 [本地首页](http://127.0.0.1:5000/) 登录。采集数据变化后重新执行技能刷新和索引构建。`career-refresh --index-only` 仅更新技能标签，MySQL 搜索索引由 `python -m app.catalog` 单独生成。
 
 ## 测试
 
@@ -117,11 +102,11 @@ python -B -m unittest discover -v
 
 未配置测试数据库时，依赖 MySQL 的测试会跳过。完整测试需要可丢弃的本机 MySQL 实例，测试程序通过 `127.0.0.1` 使用无密码的 root 账号创建和删除随机测试库。请勿指向生产数据库，或为测试更改现有数据库的认证配置。
 
-浏览器测试需要安装 Playwright 和 Google Chrome。以下示例假设隔离的测试实例已在本机 13307 端口运行，索引写入临时目录。
+浏览器测试需要安装 Playwright 和 Google Chrome。以下示例假设隔离的测试实例已在本机 13307 端口运行。
 
 ```sh
 python -m pip install playwright
-FIND_JOB_TEST_PORT=13307 FIND_JOB_BROWSER=1 JOB_INDEX_DIR="$(mktemp -d)" \
+FIND_JOB_TEST_PORT=13307 FIND_JOB_BROWSER=1 \
   python -B -m unittest discover -v
 ```
 
@@ -135,6 +120,6 @@ python3 app/package_image.py && ssh root@120.46.160.58 'cd /caoshutong/project1 
 
 - 本地通过 [Dockerfile](app/Dockerfile) 构建 Linux AMD64 镜像，导出到 `app/dist/`，上传至服务器的 `/caoshutong/project1/releases/` 并校验文件摘要。
 - [部署脚本](app/deploy_image.sh) 核对镜像 ID 和架构，用 Docker Compose 切换服务并验证容器健康与岗位接口。检查失败时，若有旧镜像则尝试恢复。
-- Web、采集与索引任务共用 `find-job-web:latest`。服务器单独管理 [Compose 配置](app/compose.yaml)、环境文件、MySQL、简历附件、索引目录、定时任务与精排模型。镜像上传不会同步这些配置。
+- Web、采集与索引任务共用 `find-job-web:latest`。服务器单独管理 [Compose 配置](app/compose.yaml)、环境文件、MySQL、简历附件、定时任务与精排模型。镜像上传不会同步这些配置。
 
-定时刷新、质量日志、模型依赖及历史版本回退说明见 [运维文档](support/README.md)。
+定时刷新、质量日志、模型依赖见 [运维文档](support/README.md)。

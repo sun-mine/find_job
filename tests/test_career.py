@@ -24,6 +24,10 @@ class CareerTest(unittest.TestCase):
                 c.execute(UPSERT_JOB, ("meituan",str(i),"美团","后端开发"+str(i),"北京",None,None,
                     "https://example.test","接口开发",req,"intern","技术","北京"))
         cls.db.commit()
+        from app.catalog import ensure_schema
+        from app.core.database import get_db
+        with cls.app.app_context(), get_db().cursor() as cursor:
+            ensure_schema(cursor)
         cls.login=portal.PortalTest().register
 
     def test_flow(self):
@@ -129,6 +133,59 @@ class CareerTest(unittest.TestCase):
         self.assertEqual(client.post("/resume/clear",data=dict(csrf_token=token,confirm="clear",version=1)).status_code,303)
         self.assertEqual(call("profile").json["extra"],{})
         self.assertEqual(call("check",extra_id=n).status_code,409)
+
+    def test_mysql_fulltext(self):
+        from app.catalog import rebuild
+        from app.discovery import parse, retrieve
+        from app.portal.repository import query
+
+        with self.app.app_context():
+            rebuild()
+            for word in ("后端", "Python", "C++", "SQL"):
+                opts = parse("北京实习", [])
+                opts["keywords"] = [word]
+                docs, _ = retrieve(opts, mode="fulltext")
+                self.assertTrue(docs, word)
+                self.assertIn(word, docs[0]["title"] + docs[0]["body"])
+
+            def empty_source(sql, args=()):
+                return [] if "FROM recruitment_jobs WHERE job_category" in sql else query(sql, args)
+
+            with patch("app.catalog.query", side_effect=empty_source):
+                with self.assertRaisesRegex(RuntimeError, "Empty index"):
+                    rebuild()
+            self.assertTrue(retrieve(opts, mode="fulltext")[0])
+
+    def test_write_through_fulltext(self):
+        from dataclasses import replace
+        from app.discovery import parse, retrieve
+        from app.portal.repository import query
+        from crawl_jobs import save_jobs
+        from job_sources import Job
+
+        job = Job("meituan","write-through","美团","Zig 开发","广州",None,None,
+                  "https://example.test/zig","开发","2027届 Go","intern","技术","广州")
+        def search(word):
+            with self.app.app_context():
+                opts = parse("广州2027届实习", [])
+                opts["keywords"] = [word]
+                return retrieve(opts, mode="fulltext")[0]
+        try:
+            save_jobs(self.db, [job])
+            first = search("Zig")[0]
+            save_jobs(self.db, [replace(job, title="Rust 开发", requirements="2027届 C#")])
+            self.assertFalse(search("Zig"))
+            self.assertEqual(first["id"], search("C#")[0]["id"])
+            with self.app.app_context():
+                events = query("SELECT kind,body FROM search_events WHERE job='write-through'")
+                self.assertEqual(len(events), 1)
+                self.assertIn("2027届 Go", events[0]["body"])
+                self.assertEqual(events[0]["kind"], "职责变更")
+        finally:
+            with self.db.cursor() as c:
+                c.execute("DELETE FROM recruitment_jobs WHERE source_job_id='write-through'")
+                c.execute("DELETE FROM search_events WHERE job='write-through'")
+            self.db.commit()
 
     def test_missing(self):
         with self.db.cursor() as c:

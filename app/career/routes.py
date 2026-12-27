@@ -342,14 +342,13 @@ def refresh(index_only):
 @career.post('/discover')
 def discover():
     from ..discovery import search
-    import sqlite3
     query=request.form.get('q','').strip()
     if not 1<=len(query)<=240:return {'error':'请填写 1 至 240 字的求职需求。'},400
     if not allow_attempt('discover'):return {'error':'搜索过于频繁，请稍后重试。'},429
     profile,_=profile_for_user()
     close_db(None)
-    try:return search(uid(),profile,query,request.form.get('ai')=='1')
-    except sqlite3.Error:return {'error':'智能索引正在更新，请先使用常规找岗位。'},503
+    return search(uid(),profile,query,request.form.get('ai')=='1')
+
 
 @career.get('/archive/<int:track>')
 def archive_job(track):
@@ -369,10 +368,8 @@ def archive_job(track):
 
 @career.get('/changes')
 def changes():
-    from ..catalog import reader
-    from contextlib import closing
+    from ..portal.repository import query
     if not allow_attempt('changes'):return {'error':'请稍后再试。'},429
-    with closing(reader()) as db:
-        rows=db.execute("""SELECT stamp,kind,substr(body,1,5000) AS body FROM events
-        WHERE source=? AND job=? ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
-        return {'entries':[dict(r) for r in rows]}
+    rows=query("""SELECT stamp,kind,substr(body,1,5000) AS body FROM search_events
+    WHERE source=%s AND job=%s ORDER BY seq DESC LIMIT 5""",(request.args.get('source'),request.args.get('source_job_id')))
+    return {'entries':[dict(r) for r in rows]}

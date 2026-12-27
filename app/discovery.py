@@ -1,16 +1,15 @@
 """Bounded read-only job search, ranking and interview preparation."""
 
 import math, re, os, json, logging, time
-from contextlib import closing
 from collections import Counter
 from datetime import datetime, timedelta
 from functools import lru_cache
 from urllib.request import urlopen, Request
 from job_taxonomy import MAINLAND_PLACES, RECRUITMENT_TYPES
-from .catalog import concepts, vectors, reader, CN, tokens, norm
+from .catalog import ACTIVE, ELIGIBLE, FIELDS, concepts, vectors, term, CN, tokens, norm
 from .career.repository import run
 from .career.services import ranked
-from .portal.repository import jobs_by_keys
+from .portal.repository import jobs_by_keys, query
 from .matching.rules import resume_evidence
 from .matching.llm import redact
 from .coaching.services import ask
@@ -71,12 +70,18 @@ def parse(q, companies, ai=False):
 
     year = re.search(r"(20\d\d)\s*届", q)
     days = re.search(r"(?:近|过去|最近)\s*(\d+|七|三|一)\s*天", q)
-    n = days[1] if days else ("7" if "一周" in q else ("30" if "近一个月" in q else "0"))
+    n = (
+        days[1]
+        if days
+        else ("7" if "一周" in q else ("30" if "近一个月" in q else "0"))
+    )
     n = {"七": "7", "三": "3", "一": "1"}.get(n, n)
     y = year[1] if year else "0"
-    neg = [v for v in items("exclude") if v in norm(q) and re.search("不要|排除|不考虑|不想做|去掉|拒绝", q)] or re.findall(
-        r"(?:不要|排除|不考虑|不想做)\s*([^，,。\s]{1,18})", q
-    )
+    neg = [
+        v
+        for v in items("exclude")
+        if v in norm(q) and re.search("不要|排除|不考虑|不想做|去掉|拒绝", q)
+    ] or re.findall(r"(?:不要|排除|不考虑|不想做)\s*([^，,。\s]{1,18})", q)
     text = norm(q)
     for x in cities + firms + neg + list(RECRUITMENT_TYPES.values()):
         text = text.replace(norm(x), " ")
@@ -85,15 +90,12 @@ def parse(q, companies, ai=False):
         " ",
         text,
     )
-    kw = (
-        [v for v in items("keywords") if v in text]
-        or [
-            x
-            for x in re.split(r"[，、。\s,]+", text)
-            if x and (len(x) > 1 or x.isascii())
-        ][:10]
+    kw = [v for v in items("keywords") if v in text] or [
+        x for x in re.split(r"[，、。\s,]+", text) if x and (len(x) > 1 or x.isascii())
+    ][:10]
+    limit = re.search(
+        r"(?:前|最适合的|推荐|找)\s*([0-9]{1,2})(?![0-9届])(?:个|家|名|条)?", q
     )
-    limit = re.search(r"(?:前|最适合的|推荐|找)\s*([0-9]{1,2})(?![0-9届])(?:个|家|名|条)?", q)
     limit = limit or re.search(r"(?<![0-9])([0-9]{1,2})\s*(?:个|家|名|条)", q)
     cap = limit[1] if limit else "20"
     steps = [
@@ -134,7 +136,8 @@ def rerank(words, docs):
         headers["Authorization"] = "Bearer " + os.environ["JOB_RERANK_KEY"]
     try:
         with urlopen(
-            Request(url, json.dumps(payload, ensure_ascii=False).encode(), headers), timeout=3
+            Request(url, json.dumps(payload, ensure_ascii=False).encode(), headers),
+            timeout=3,
         ) as resp:
             items = json.loads(resp.read(65536))["results"]
         scores = {docs[x["index"]]["id"]: float(x["relevance_score"]) for x in items}
@@ -145,29 +148,31 @@ def rerank(words, docs):
     return None
 
 
-def retrieve(db, opts, personal=None, mode="fusion"):
-    where = ["closed=0"]
+def retrieve(opts, personal=None, mode="fusion"):
+    where = [ACTIVE]
     args = []
-    for col, key in [("city", "cities"), ("company", "companies")]:
+    for col, key in [("city_cn", "cities"), ("company", "companies")]:
         if opts[key]:
             where.append(
-                "(" + " OR ".join("instr(" + col + ",?)>0" for x in opts[key]) + ")"
+                "(" + " OR ".join("instr(" + col + ",%s)>0" for x in opts[key]) + ")"
             )
             args += opts[key]
     if opts["kind"]:
-        where.append("kind=?")
+        where.append("recruitment_type=%s")
         args.append(opts["kind"])
     if opts["days"]:
-        where.append("pub>=?")
+        where.append("COALESCE(published_at,DATE(first_seen_at))>=%s")
         args.append(
             (datetime.now(CN).date() - timedelta(days=opts["days"] - 1)).isoformat()
         )
     for x in opts["exclude"]:
-        where.append("instr(lower(d.title||d.body),?)=0")
+        where.append(
+            "instr(lower(CONCAT(d.title,d.responsibilities,CHAR(10),d.requirements)),%s)=0"
+        )
         args.append(norm(x))
     if opts["year"]:
         where.append(
-            "(NOT (d.title||d.body GLOB '*20[0-9][0-9]届*') OR instr(d.title||d.body,?)>0)"
+            "(NOT (CONCAT(d.title,d.responsibilities,CHAR(10),d.requirements) REGEXP '20[0-9][0-9]届') OR instr(CONCAT(d.title,d.responsibilities,CHAR(10),d.requirements),%s)>0)"
         )
         args.append(opts["year"])
     filt = " AND ".join(where)
@@ -179,33 +184,41 @@ def retrieve(db, opts, personal=None, mode="fusion"):
     sem = []
     if mode == "like":
         lex = [
-            r[0]
-            for r in db.execute(
-                "SELECT id FROM docs d WHERE "
+            r["id"]
+            for r in query(
+                "SELECT search_id AS id FROM recruitment_jobs d WHERE "
                 + filt
-                + " AND instr(lower(title||body),?)>0 ORDER BY pub DESC,id LIMIT 180",
+                + " AND instr(lower(CONCAT(title,responsibilities,CHAR(10),requirements)),%s)>0 ORDER BY COALESCE(published_at,DATE(first_seen_at)) DESC,id LIMIT 180",
                 args + [norm(text)],
             )
         ]
     elif ws and mode != "semantic":
-        expr = " OR ".join('"' + w + '"' for w in ws)
+        expr = " ".join(map(term, ws))
+        channels = []
+        for column, weight in (("heading", 7), ("skills", 3), ("content", 1)):
+            match = f"MATCH(ft_{column}) AGAINST(%s IN BOOLEAN MODE)"
+            channels.append(
+                f"SELECT search_id AS id,{weight} * {match} AS score FROM recruitment_jobs WHERE {match}"
+            )
         lex = [
-            r[0]
-            for r in db.execute(
-                "SELECT d.id FROM words JOIN docs d ON words.rowid=d.id WHERE words MATCH ? AND "
+            r["id"]
+            for r in query(
+                "SELECT w.id FROM ("
+                + " UNION ALL ".join(channels)
+                + ") w JOIN recruitment_jobs d ON w.id=d.search_id WHERE "
                 + filt
-                + " ORDER BY bm25(words,7,3,1), d.id LIMIT 180",
-                [expr, *args],
+                + " GROUP BY w.id ORDER BY SUM(w.score) DESC,w.id LIMIT 180",
+                [expr] * 6 + args,
             )
         ]
-    if sim and mode not in ("bm25", "like"):
+    if sim and mode not in ("fulltext", "like"):
         matches = sorted(sim, key=sim.get, reverse=True)[:40]
         sem = [
-            r[0]
-            for r in db.execute(
-                "WITH affinity(token,w) AS (VALUES "
-                + ",".join(["(?,?)"] * len(matches))
-                + ") SELECT p.id FROM affinity a JOIN postings p ON a.token=p.token JOIN docs d ON d.id=p.id WHERE "
+            r["id"]
+            for r in query(
+                "WITH affinity(token,w) AS ("
+                + " UNION ALL ".join(["SELECT %s,%s"] * len(matches))
+                + ") SELECT p.id FROM affinity a JOIN search_postings p ON a.token=p.token JOIN recruitment_jobs d ON d.search_id=p.id WHERE "
                 + filt
                 + " GROUP BY p.id ORDER BY SUM(a.w*p.weight) DESC,p.id LIMIT 180",
                 [v for w in matches for v in (w, sim[w])] + args,
@@ -213,11 +226,11 @@ def retrieve(db, opts, personal=None, mode="fusion"):
         ]
     if not ws and not sim:
         lex = [
-            r[0]
-            for r in db.execute(
-                "SELECT id FROM docs d WHERE "
+            r["id"]
+            for r in query(
+                "SELECT search_id AS id FROM recruitment_jobs d WHERE "
                 + filt
-                + " ORDER BY pub DESC,id LIMIT 180",
+                + " ORDER BY COALESCE(published_at,DATE(first_seen_at)) DESC,id LIMIT 180",
                 args,
             )
         ]
@@ -230,8 +243,11 @@ def retrieve(db, opts, personal=None, mode="fusion"):
         return [], False
     docs = [
         dict(r)
-        for r in db.execute(
-            "SELECT * FROM docs WHERE id IN (" + ",".join("?" * len(ids)) + ")", ids
+        for r in query(
+            f"SELECT {FIELDS} FROM recruitment_jobs d WHERE d.search_id IN ("
+            + ",".join(["%s"] * len(ids))
+            + ")",
+            ids,
         )
     ]
     for d in docs:
@@ -273,42 +289,48 @@ def plan(job):
 
 
 def search(user, profile, q, ai):
-    with closing(reader()) as db:
-        opts = parse(
-            q, [r[0] for r in db.execute("SELECT DISTINCT company FROM docs")], ai
-        )
-        docs, rr = retrieve(db, opts, interests(user, profile))
-        keys = [(r["source"], r["job"]) for r in docs]
-        jobs = ranked(jobs_by_keys(keys), profile)["jobs"]
-        bykey = {(r["source"], r["source_job_id"]): r for r in jobs}
-        results = []
-        for doc, k in zip(docs, keys):
-            if k not in bykey:
-                continue
-            j = bykey[k]
-            j["plan"] = plan(j) if "interview" in opts["tools"] else []
-            j["why"] = sorted(
-                concepts(" ".join(opts["keywords"])) & set(doc["tags"].split(","))
-            )[:8]
-            j["deadline"] = doc["deadline"]
-            j["alternatives"] = [
-                dict(r)
-                for r in db.execute(
-                    "SELECT source,job AS source_job_id,title FROM docs WHERE cluster=? AND id<>? AND closed=0",
-                    (doc["cluster"], doc["id"]),
-                )
-            ]
-            j["weight"] = (
-                doc["rank"] + 0.00008 * (j["score"] or 0) - 0.001 * bool(j["gates"])
+    opts = parse(
+        q,
+        [
+            r["company"]
+            for r in query(
+                f"SELECT DISTINCT company FROM recruitment_jobs d WHERE {ELIGIBLE}"
             )
-            results.append(j)
-        results.sort(key=lambda j: -j["weight"])
-        results = results[: opts["limit"]]
-        summary = Counter(k for j in results for k in set(j["missing"]))
-        return dict(
-            jobs=results,
-            filters=opts,
-            rerank=rr,
-            gaps=summary.most_common(6) if "gaps" in opts["tools"] else [],
-            compare="compare" in opts["tools"],
+        ],
+        ai,
+    )
+    docs, rr = retrieve(opts, interests(user, profile))
+    keys = [(r["source"], r["job"]) for r in docs]
+    jobs = ranked(jobs_by_keys(keys), profile)["jobs"]
+    bykey = {(r["source"], r["source_job_id"]): r for r in jobs}
+    results = []
+    for doc, k in zip(docs, keys):
+        if k not in bykey:
+            continue
+        j = bykey[k]
+        j["plan"] = plan(j) if "interview" in opts["tools"] else []
+        j["why"] = sorted(
+            concepts(" ".join(opts["keywords"])) & set(doc["tags"].split(","))
+        )[:8]
+        j["deadline"] = doc["deadline"]
+        j["alternatives"] = [
+            dict(r)
+            for r in query(
+                f"SELECT source,source_job_id,title FROM recruitment_jobs d WHERE search_cluster=%s AND search_id<>%s AND {ACTIVE}",
+                (doc["cluster"], doc["id"]),
+            )
+        ]
+        j["weight"] = (
+            doc["rank"] + 0.00008 * (j["score"] or 0) - 0.001 * bool(j["gates"])
         )
+        results.append(j)
+    results.sort(key=lambda j: -j["weight"])
+    results = results[: opts["limit"]]
+    summary = Counter(k for j in results for k in set(j["missing"]))
+    return dict(
+        jobs=results,
+        filters=opts,
+        rerank=rr,
+        gaps=summary.most_common(6) if "gaps" in opts["tools"] else [],
+        compare="compare" in opts["tools"],
+    )
