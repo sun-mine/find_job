@@ -22,6 +22,8 @@
 !app/matching/*.py
 !app/portal/
 !app/portal/*.py
+!app/recommend/
+!app/recommend/*.py
 !app/resumes/
 !app/resumes/*.py
 !app/requirements.txt
@@ -32,5 +34,6 @@
 **/.env
 **/.env.*
 **/__pycache__/
+app/dist/
 app/package_image.py
 **/.DS_Store
