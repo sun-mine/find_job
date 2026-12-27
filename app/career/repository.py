@@ -49,7 +49,8 @@ def run(sql, args=(), *, write=False):
 
 
 def init_tables():
-    for sql in SCHEMAS:
+    from ..recommend.schema import SCHEMAS as recommendation_tables
+    for sql in SCHEMAS + recommendation_tables:
         run(sql, write=True)
 
 

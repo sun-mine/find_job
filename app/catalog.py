@@ -1,22 +1,21 @@
-"""Atomic local search catalogue. All text in this index is public JD data."""
+"""Transactional MySQL search catalogue. All text in this index is public JD data."""
 
-import re, json, math, os, sqlite3, hashlib, unicodedata
+import re, json, math, hashlib, unicodedata
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
-from collections import defaultdict
+from collections import defaultdict, Counter
 from functools import lru_cache
 from urllib.parse import urlsplit, parse_qsl, urlencode
 from .matching.rules import ALIASES
 from .portal.repository import query
 
-ROOT = Path(os.getenv("JOB_INDEX_DIR", "/srv/index"))
-INDEX = ROOT / "jobs.sqlite"
+from .core.database import get_db
 CN = timezone(timedelta(hours=8))
 
 
 @lru_cache(maxsize=1)
 def vectors():
-    return json.loads(Path(__file__).with_name("skill_vectors.json").read_text())
+    return json.loads(Path(__file__).with_name("skill_vectors.json").read_text(encoding="utf8"))
 
 
 def norm(t):
@@ -104,27 +103,19 @@ def similar_features(a, b):
     return dot(a, b) / max(1e-8, math.sqrt(dot(a, a) * dot(b, b))) >= 0.94
 
 
-def build(rows, file):
-    db = sqlite3.connect(file)
-    db.executescript("""
- PRAGMA journal_mode=OFF;
- PRAGMA temp_store=FILE;
- CREATE TABLE docs(id INTEGER PRIMARY KEY,source,job,title,company,city,kind,pub,deadline,closed,body,tags,cluster,link,fingerprint, UNIQUE(source,job));
- CREATE VIRTUAL TABLE words USING fts5(title,skills,body, tokenize='unicode61');
- CREATE TABLE postings(token TEXT,id INTEGER,weight REAL);
- CREATE TABLE events(seq INTEGER PRIMARY KEY,source,job,stamp,kind,body);
- CREATE INDEX history ON events(source,job,seq);
- """)
-    old = {}
-    if INDEX.is_file() and Path(file).parent == ROOT:
-        db.execute("ATTACH DATABASE ? AS prev", (str(INDEX),))
-        db.execute("INSERT INTO events SELECT * FROM prev.events")
-        old = {
-            (s, j): (h, c, b)
-            for s, j, h, c, b in db.execute(
-                "SELECT source,job,fingerprint,closed,body FROM prev.docs"
-            )
-        }
+def fields(t, company, skills, body):
+    return [Counter(w for w in tokens(text) if len(w)<=80)
+            for text in (t+" "+company, skills or "", body[:4500])]
+
+
+def build(rows, cursor):
+    old = {(r["source"], r["source_job_id"]): (r["fingerprint"],r["closed"],r["body"])
+           for r in query("SELECT source,source_job_id,fingerprint,closed,body FROM rec_docs")}
+    previous = Counter(s for (s,_),(_,closed,_) in old.items() if not closed)
+    cursor.execute("DELETE FROM rec_terms")
+    cursor.execute("DELETE FROM rec_docs")
+    counts, df = Counter(), Counter()
+    length = 0
     stamp = datetime.now(CN).isoformat(timespec="seconds")
     buckets = defaultdict(list)
     urls = {}
@@ -146,8 +137,8 @@ def build(rows, file):
         prev = old.get((s, j))
         if prev and (h, closed) != prev[:2]:
             kind = ("下线" if closed else "重开") if closed != prev[1] else "职责变更"
-            db.execute(
-                "INSERT INTO events(source,job,stamp,kind,body) VALUES(?,?,?,?,?)",
+            cursor.execute(
+                "INSERT INTO rec_changes(source,source_job_id,stamp,kind,body) VALUES(%s,%s,%s,%s,%s)",
                 (s, j, stamp, kind, prev[2]),
             )
         url = links(r["apply_url"])
@@ -173,71 +164,49 @@ def build(rows, file):
             bucket.append((s, group, clean, sh, bs))
             if url:
                 urls[key, url] = group
-            db.execute(
-                "INSERT INTO words(rowid,title,skills,body) VALUES(?,?,?,?)",
-                (
-                    i,
-                    " ".join(tokens(t + " " + c)),
-                    " ".join(tokens(r.get("skill_tags") or "")),
-                    " ".join(tokens(body[:4500])),
-                ),
-            )
-            db.executemany(
-                "INSERT INTO postings VALUES(?,?,?)",
-                [(w, i, 2 if w in ts else 1) for w in ts | bs],
-            )
+            counts[s]+=1
+            parts=fields(t,c,r.get("skill_tags"),body)
+            df.update(set().union(*parts))
+            length+=sum(part.total() for part in parts)
         pub = str(r.get("published_at") or r.get("first_seen_at") or "")[:10]
-        db.execute(
-            "INSERT INTO docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                i,
-                s,
-                j,
-                t,
-                c,
-                city,
-                k,
-                pub,
-                deadline(body),
-                closed,
-                body,
-                ",".join(sorted(ts | bs)),
-                group,
-                r["apply_url"],
-                h,
-            ),
-        )
-    db.executescript(
-        "CREATE INDEX ats ON postings(token,id);CREATE INDEX grp ON docs(cluster);"
-    )
-    db.commit()
-    print(
-        "indexed",
-        db.execute(
-            "select count(*),count(distinct cluster) from docs where closed=0"
-        ).fetchone(),
-    )
-    counts = {}
-    for source, total, blank, links_missing in db.execute(
-        "SELECT source,count(*),sum(trim(body,char(10)||' ')=''),sum(coalesce(link,'')='') "
-        "FROM docs WHERE closed=0 GROUP BY source"
-    ):
-        counts[source] = total
-        print("quality", source, "active", total, "blank", blank, "missing_url", links_missing)
-    if old:
-        previous = dict(db.execute("SELECT source,count(*) FROM prev.docs WHERE closed=0 GROUP BY source"))
-        for source, n in previous.items():
-            if n >= 20 and counts.get(source, 0) < n * 0.7:
-                print("WARNING active jobs dropped", source, n, counts.get(source, 0))
-        if previous and not counts:
-            db.close()
-            raise RuntimeError("Empty index rejected, keeping previous index")
-    db.close()
+        cursor.execute("""INSERT INTO rec_docs
+            (id,source,source_job_id,title,company,city,kind,pub,deadline,closed,body,tags,cluster,fingerprint,skills)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (i,s,j,t,c,city,k,pub,deadline(body),closed,body,",".join(sorted(ts|bs)),group,h,r.get("skill_tags") or ""))
+    if previous and not counts:
+        raise RuntimeError("Empty index rejected, keeping previous index")
+    for source,n in previous.items():
+        if n>=20 and counts[source]<n*.7:
+            print("WARNING active jobs dropped",source,n,counts[source])
+    # Precompute BM25 contributions once per rebuild. Semantic terms can have zero lexical TF.
+    n = counts.total()
+    avg=max(1,length/max(1,n))
+    last=0
+    while True:
+        docs=query("SELECT * FROM rec_docs WHERE closed=0 AND id>%s ORDER BY id LIMIT 100",(last,))
+        if not docs: break
+        batch=[]
+        for d in docs:
+            last=d["id"]
+            a,b,c=fields(d["title"],d["company"],d["skills"],d["body"])
+            tags=set(filter(None,d["tags"].split(",")))
+            title=concepts(d["title"])
+            k=1.2*(.25+.75*(a.total()+b.total()+c.total())/avg)
+            for w in set(a)|set(b)|set(c)|tags:
+                tf=7*a[w]+3*b[w]+c[w]
+                idf=math.log1p((n-df[w]+.5)/(df[w]+.5))
+                batch.append((w,last,idf*2.2*tf/(tf+k),2 if w in title else int(w in tags)))
+        cursor.executemany("INSERT INTO rec_terms(token,id,bm25,semantic) VALUES (%s,%s,%s,%s)",sorted(batch))
+    for r in query("""SELECT source,COUNT(*) AS total,SUM(TRIM(REPLACE(body,CHAR(10),''))='') AS blank,
+          SUM(apply_url='') AS missing_url FROM rec_docs JOIN recruitment_jobs USING(source,source_job_id)
+          WHERE closed=0 GROUP BY source"""):
+        print("quality",r)
+    return n
 
 
-def rebuild():
-    ROOT.mkdir(exist_ok=True)
-
+def rebuild(legacy=None):
+    from .recommend.schema import SCHEMAS
+    db=get_db()
     def batches():
         offset = 0
         while True:
@@ -252,22 +221,43 @@ def rebuild():
             yield from rows
             offset += len(rows)
 
-    tmp = ROOT / ("next-%s.db" % os.getpid())
-    try:
-        build(batches(), tmp)
-        os.replace(tmp, INDEX)
-    finally:
-        tmp.unlink(missing_ok=True)
+    with db.cursor() as c:
+        for sql in SCHEMAS:
+            c.execute(sql)
+        c.execute("SELECT GET_LOCK(CONCAT('rec:',LEFT(DATABASE(),58)),10) AS acquired")
+        if c.fetchone()["acquired"]!=1:
+            raise RuntimeError("Another indexer is running")
+        try:
+            if legacy:
+                import_legacy(legacy,c)
+            count=build(batches(), c)
+            db.commit()
+            print("indexed",count)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            c.execute("SELECT RELEASE_LOCK(CONCAT('rec:',LEFT(DATABASE(),58)))")
 
 
-def reader():
-    db = sqlite3.connect(INDEX.as_uri() + "?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    return db
+def import_legacy(path,c):
+    """One-time, read-only import before first MySQL build."""
+    import sqlite3
+    from contextlib import closing
+    if query("SELECT 1 FROM rec_docs LIMIT 1") or query("SELECT 1 FROM rec_changes LIMIT 1"):
+        raise ValueError("Only import history into an empty catalogue")
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True)) as old:
+        c.executemany("INSERT INTO rec_changes(seq,source,source_job_id,stamp,kind,body) VALUES (%s,%s,%s,%s,%s,%s)",
+                      list(old.execute("SELECT seq,source,job,stamp,kind,body FROM events")))
+        c.executemany("INSERT INTO rec_docs(id,source,source_job_id,fingerprint,closed,body) VALUES (%s,%s,%s,%s,%s,%s)",
+                      list(old.execute("SELECT id,source,job,fingerprint,closed,body FROM docs")))
 
 
 if __name__ == "__main__":
+    import argparse
     from app import create_app
-
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--import-history")
+    args=parser.parse_args()
     with create_app().app_context():
-        rebuild()
+        rebuild(args.import_history)
