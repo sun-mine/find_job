@@ -72,6 +72,9 @@ def start_session(user_id, username):
     session.clear()
     session.permanent = True
     session.update(user_id=user_id, username=username, csrf_token=token_urlsafe(32))
+    if {"recommend", "warm"} <= current_app.config["ZHIFAN_MODULES"]:
+        from ..recommend.remote import warm
+        warm(user_id)
     return redirect(url_for("index"), code=303)
 
 

@@ -1,3 +1,5 @@
+.selection-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); }
+.analysis-fact { border-left: 3px solid var(--blue); padding: 4px 14px; }
 .navigation nav { gap: clamp(12px,1.65vw,26px); margin-left: 12px; font-size: 14px; white-space: nowrap; }
 #unread { border-radius: 10px; padding: 1px 5px; color: white; background: #bc3545; margin-left: 4px; font-size: 11px; }
 .skill-bar { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 8px; }

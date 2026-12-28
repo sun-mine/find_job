@@ -68,8 +68,14 @@ const score = n => n==null ? "待核对" : n+"%";
 const when = t => (t || "").replace("T"," ");
 const disclaimer = "点击生成时，会将岗位要求和相关简历片段发送给 AI，请核对生成内容。";
 
+let refreshId=0;
 async function refresh() {
-    state = await get("workspace");
+    const latestRequest=++refreshId;
+    const latest = await get("workspace");
+    if (latestRequest === refreshId) setWorkspace(latest);
+}
+function setWorkspace(latest) {
+    state = latest;
     ready = true;
     $("#unread").hidden = !state.unread;
     $("#unread").textContent = state.unread;
@@ -326,12 +332,51 @@ function inbox(data) {
             ${m.jobs.map(j=>jobCard(j))}</details>`):empty("暂无消息。你可以先填写目标岗位和工作城市。","#settings","设置偏好")}`);
     bindCards(data.messages.flatMap(m=>m.jobs));
 }
+function analysisForm(jobs) {
+    const options=jobs.filter(j=>j.receipt);
+    if(!options.length)return "";
+    return html`<form class="panel stack" data-form="assist">
+        <h2>对比岗位与面试准备</h2>
+        <small>选择 1 至 5 个岗位，核对资格条件，生成三天练习计划。</small>
+        <div class="selection-grid">${options.map((j,i)=>html`<label class="inline">
+            <input type="checkbox" name="receipt" value="${j.receipt}" ${i<2?"checked":""}> ${jobLabel(j)}</label>`)}</div>
+        <label>想重点了解什么？<textarea name="question" rows="2" required maxlength="240">有哪些条件要核对？三天内如何准备面试？</textarea></label>
+        <label class="inline"><input type="checkbox" name="share">同时提供我的匹配技能与待补技能</label>
+        <small>提交后可将问题、岗位名称、技能和资格要求发送给模型。请勿填写联系方式。简历原文不会发送。</small>
+        <div><button class="button button-primary">分析所选岗位</button></div>
+        <section class="stack" aria-live="polite"></section>
+    </form>`;
+}
+async function analyzeJobs(f,data) {
+    const count=data.getAll("receipt").length;
+    if(count<1 || count>5)throw new Error("请选择 1 至 5 个岗位。");
+    data.set("scope",data.has("share")?"match":"public");
+    const output=f.querySelector("section");
+    draw(output,html`<p>正在核对岗位与准备建议…</p>`);
+    let r;
+    try {r=await post("assist",data);}
+    catch(error) { draw(output,html`<p class="warn">${error.message}</p>`);return; }
+    if(!output.isConnected)return;
+    const names={compareJobs:"对比岗位",checkRequirements:"核对门槛",summarizeGaps:"汇总技能缺口"};
+    draw(output,html`
+        <strong>${r.mode==="agent"?"AI 面试计划":"模型不可用，已生成站内规则提纲"} · ${r.match?"结合当前简历":"仅分析公开要求"}</strong>
+        ${r.mode==="agent"?html`<small>${r.tools.map(t=>names[t]).join(" → ")} · ${r.tokens} tokens</small>`:""}
+        ${r.facts.map(j=>html`<article class="analysis-fact"><strong>${j.ref} · ${j.title}</strong>
+            ${r.match?html`<p>简历覆盖 ${score(j.score)}　待补证据 ${j.missing.join("、")||"暂无"}</p>`:""}
+            <p class="warn">待本人核对 · ${j.gates.join("；")||"未提取到明确门槛，请回看原文"}</p>
+            ${tags(j.skills)}</article>`)}
+        ${r.tasks.map(t=>html`<p><b>第 ${t.day} 天 · ${t.ref} ${t.skill}</b>　${t.action}</p>`)}
+        ${r.fallback.map(item=>html`<div><strong>${item.ref} 练习计划</strong>${item.steps.map(s=>html`<p>${s}</p>`)}</div>`)}
+    `);
+}
+
 function recommend(data) {
     draw(hub,html`${header("结合求职偏好、简历技能、收藏及投递记录排序，匹配度单独计算。")}
         <div class="spread"><a href="#settings">调整推荐偏好</a><a href="#board">比较收藏的岗位</a></div>
         ${data.jobs.length?html`<section class="panel">
         <p>展示最多 10 个岗位。${data.has_resume?"绿色表示简历已体现的技能，分数反映岗位要求覆盖程度。":"可补充简历以查看岗位要求覆盖率。"}</p>
-        ${data.jobs.map(j=>jobCard(j))}</section>`:empty("暂时没有符合这些条件的岗位。","#settings","调整条件")}`);
+        ${data.jobs.map(j=>jobCard(j))}</section>`:empty("暂时没有符合这些条件的岗位。","#settings","调整条件")}
+        ${analysisForm(data.jobs)}`);
     bindCards(data.jobs);
 }
 function selector() {
@@ -485,7 +530,7 @@ async function smartResults(f,data){
       ${res.gaps?.length?html`<p>简历待核对 · ${res.gaps.map(([k,n])=>k+"（"+n+" 岗）").join("、")}</p>`:""}
       ${res.compare?html`<div class="table-wrap"><table><thead><tr><th>岗位</th><th>简历覆盖</th><th>待核对</th></tr></thead><tbody>${res.jobs.map(j=>html`<tr><td>${jobLabel(j)}</td><td>${score(j.score)}</td><td>${j.missing.join("、")}</td></tr>`)}</tbody></table></div>`:""}
       ${res.jobs.length?res.jobs.map(j=>jobCard(j)):empty("没有匹配岗位。尝试减少地点、时间或技能限制。")}
-    </div>`);
+    </div>${analysisForm(res.jobs)}`);
     bindCards(res.jobs);
 }
 async function showArchive(id){
@@ -519,6 +564,15 @@ async function render() {
     window.scrollTo(0,0);
     if (!hub.hidden) draw(hub,html`<p role="status">正在加载${names[view]}…</p>`);
     try {
+        if (view==="recommend") {
+            const requested = ++refreshId;
+            const [workspace, data]=await Promise.all([get("workspace"),get("recommend")]);
+            if (current===generation) {
+                if(requested===refreshId)setWorkspace(workspace);
+                recommend(data);
+            }
+            return;
+        }
         await refresh();
         if (current!==generation || hub.hidden) return;
         if (["board","calendar"].includes(view)) return board();
@@ -529,7 +583,7 @@ async function render() {
             return;
         }
         const routes={
-            recommend:["recommend",recommend],market:["market?days="+days,marketPage],weekly:["weekly",marketPage],
+            market:["market?days="+days,marketPage],weekly:["weekly",marketPage],
             inbox:["messages",inbox],versions:["versions",versions],notes:["history",notebook],
             plans:["history",notebook],history:["history",historyPage],
         };
@@ -633,6 +687,7 @@ async function handle(button) {
 async function submit(f) {
     const kind=f.dataset.form;
     const data=new FormData(f);
+    if (kind==="assist")return analyzeJobs(f,data);
     if(kind==="smart")return smartResults(f,data);
     if (kind==="settings") {
         await post("preferences",data);notify("求职偏好已保存");return render();

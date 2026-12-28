@@ -9,6 +9,7 @@ from ..career.routes import STALE, career, integer, target, uid
 from ..career.services import STAGES
 from ..coaching.services import ask
 from ..core.database import close_db, get_db
+from ..core.bridge import enabled, invoke
 from ..matching.llm import redact
 from ..resumes.repository import get_resume, lock_resume
 from .services import supplement, valid_extra, version_for
@@ -26,7 +27,7 @@ def assistant(action):
         return {"error": "不支持的操作。"}, 404
     if action != "profile" and request.form.get("account") != session["username"]:
         return {"error": "登录账号已变更，请断开后重新读取。"}, 409
-    writing = action in {"supplement", "applied"}
+    writing = action == "supplement" or (action == "applied" and not enabled("applications"))
     current, revision = (lock_resume if writing else get_resume)(uid())
     extra, extra_id = supplement(uid())
     if action != "profile" and (integer("revision", -1) != revision or
@@ -75,6 +76,10 @@ def assistant(action):
     if action == "applied":
         if request.form.get("confirmed") != "yes":
             return {"error": "请先确认已在官网提交。"}, 400
+        if enabled("applications"):
+            close_db(None)
+            return invoke("applications/confirm",dict(user=uid(),source=keys[1],job=keys[2],
+                company=job["company"],revision=revision,version=version,extra=extra_id,confirmed=True))
         # Never downgrade an interview/offer, or erase an existing submission date or notes.
         with get_db().cursor() as cursor:
             cursor.execute("""INSERT INTO job_tracks (user_id,source,source_job_id,notes)

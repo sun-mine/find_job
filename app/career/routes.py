@@ -11,6 +11,7 @@ from flask import Blueprint, request, send_file, session
 from ..coaching.docx import word_file
 from ..coaching.services import ask, interview, points, tailor
 from ..core.database import close_db
+from ..core.bridge import enabled, invoke, ServiceError
 from ..recommend.feedback import RECEIPT, observe, save
 from ..core.security import allowed_transport, csrf_valid
 from ..matching.rules import ALIASES, analyze_job, has_match_sections
@@ -74,8 +75,20 @@ def save_job():
     job = target()
     if not job:
         return {"error":"岗位已下线或不存在。"},404
+    if enabled("applications"):
+        close_db(None)
+        return invoke("applications/save", dict(user=uid(),source=job["source"],
+            job=job["source_job_id"],receipt=request.form.get("receipt","")))
     save(uid(),job,request.form.get("receipt",""))
     return {"ok":True}
+
+
+@career.post("/assist")
+def analyze_selected():
+    from .agent import assist
+    if not allow_attempt("assist"):
+        return {"error": "分析过于频繁，请稍后重试。"}, 429
+    return assist(uid(), request.form)
 
 
 @career.post("/feedback")
@@ -93,6 +106,8 @@ def change():
     keys = (uid(),integer("id"),integer("revision"))
     condition = " WHERE user_id=%s AND id=%s AND revision=%s"
     if request.form.get("action") == "remove":
+        if enabled("applications"):
+            return invoke("applications/track", dict(user=uid(),id=keys[1],revision=keys[2],remove=True))
         count = update(uid(),keys[1],"DELETE FROM job_tracks"+condition,keys,remove=True)
     else:
         stage = request.form.get("stage","")
@@ -107,6 +122,10 @@ def change():
                 raise ValueError
         except ValueError:
             return {"error":"日期或时间无效。"},400
+        if enabled("applications"):
+            return invoke("applications/track", dict(user=uid(),id=keys[1],revision=keys[2],remove=False,
+                stage=stage,notes=notes,label=label,applied=applied.isoformat() if applied else None,
+                next=when.isoformat() if when else None))
         count = update(uid(),keys[1],"""UPDATE job_tracks SET stage=%s,notes=%s,resume_label=%s,
                         applied_on=%s,next_at=%s,revision=revision+1""" + condition,
                       (stage,notes,label,applied,when,*keys),applied=stage in {"applied","exam","interview","offer","rejected"} or bool(applied))
@@ -130,6 +149,12 @@ def compare():
 
 @career.post("/preferences")
 def preferences():
+    if enabled("preferences"):
+        return invoke("preferences", dict(
+            user=uid(), fields={k: request.form.getlist(k) for k in
+                                ("keywords","cities","companies","types","skills")},
+            skills=sorted(set(ALIASES.values())), threshold=integer("threshold",-1),
+            subscribe=request.form.get("subscribe") == "1"))
     settings = {}
     for name in ("keywords","cities","companies","types","skills"):
         items = request.form.getlist(name)
@@ -152,9 +177,19 @@ def preferences():
 
 @career.get("/recommend")
 def recommend():
+    if enabled("recommend"):
+        from ..recommend.remote import recommended
+        return recommended(uid())
     profile,_ = profile_for_user()
     from ..recommend.pipeline import recommend_for
     return recommend_for(uid(), profile, repository.prefs(uid()))
+
+
+@career.errorhandler(ServiceError)
+def service_error(exc):
+    return {"error": {400: "请检查填写的参数。", 403: "无权执行此操作。",
+                      404: "内容不存在或已暂停。", 409: STALE, 429: "请求过于频繁。"}.get(
+        exc.status, "业务服务暂时不可用，请刷新核对后重试。")}, exc.status
 
 
 @career.get("/messages")

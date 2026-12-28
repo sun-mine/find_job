@@ -2,11 +2,12 @@ import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from flask import current_app
 
 from ..resumes.parser import EMAIL, PHONE
+from ..core.bridge import enabled, invoke, ServiceError, RejectRedirects
 from .rules import terms
 
 
@@ -22,11 +23,6 @@ CLAIM = re.compile(r"主导|带领|独立|牵头|首创|从零搭建|显著|大�
                    r"提升|降低|减少|节省|获评|增长|负责|设计|部署|测试|管理")
 FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
 MAX_RESPONSE_BYTES = 256 * 1024
-
-
-class RejectRedirects(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 def messages_endpoint(base):
@@ -80,7 +76,10 @@ def request_json(config, prompt, items):
 
 
 def request_suggestions(config, items):
-    result = request_json(config, SYSTEM_PROMPT, items)["suggestions"]
+    if enabled("coach"):
+        result = invoke("coach", dict(instruction=SYSTEM_PROMPT, data=items), timeout=14)["suggestions"]
+    else:
+        result = request_json(config, SYSTEM_PROMPT, items)["suggestions"]
     if not isinstance(result, list):
         raise ValueError("Invalid suggestion list")
     return result
@@ -97,7 +96,7 @@ def supported_draft(draft, original):
 
 def refine_suggestions(suggestions, personal):
     config = current_app.config
-    if not suggestions or not all(config.get(key) for key in ("CUSTOM_BASE_URL", "CUSTOM_API_KEY", "CUSTOM_MODEL")):
+    if not suggestions or not (enabled("coach") or all(config.get(key) for key in ("CUSTOM_BASE_URL", "CUSTOM_API_KEY", "CUSTOM_MODEL"))):
         return "rules"
 
     items = [{"id": index, "kind": item["kind"], "requirement": redact(item["requirement"]),
@@ -108,7 +107,7 @@ def refine_suggestions(suggestions, personal):
     except HTTPError as error:
         current_app.logger.warning("简历建议模型返回 HTTP %s", error.code)
         return "fallback"
-    except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (ServiceError, URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         current_app.logger.warning("简历建议模型未返回有效结果，类型 %s", type(error).__name__)
         return "fallback"
 

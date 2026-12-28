@@ -6,6 +6,7 @@ from copy import deepcopy
 from flask import current_app
 
 from ..core.security import allow_attempt
+from ..core.bridge import enabled, invoke, ServiceError
 from ..matching.llm import redact, refine_suggestions, request_json
 from ..matching.rules import EVIDENCE_SECTIONS, analyze_job, clauses, terms
 from ..resumes.parser import SECTION_FIELDS
@@ -13,6 +14,14 @@ from ..resumes.parser import SECTION_FIELDS
 
 def ask(instruction, data):
     config = current_app.config
+    if enabled("coach"):
+        if not allow_attempt("coach"):
+            return {}
+        try:
+            result = invoke("coach", dict(instruction=instruction, data=data), timeout=14)
+            return result if isinstance(result, dict) else {}
+        except ServiceError:
+            return {}
     if not config.get("CUSTOM_API_KEY") or not allow_attempt("coach"):
         return {}
     try:

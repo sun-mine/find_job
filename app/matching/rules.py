@@ -98,6 +98,9 @@ def job_criteria(job):
                 continue
             seen.add(item)
             preferred = bonus_section or bool(BONUS.search(item))
+            identity = re.match(r"^(?:要求|须为|仅限)?在校(?:大学生|学生|生)(?:[，,。]|$)", item)
+            if identity and key == "requirements" and not bonus_section:
+                gates.append((identity.group().rstrip("，,。"), None))
             degree = DEGREE.search(item)
             qualification = QUALIFICATION.search(item)
             gate = key == "requirements" and (degree or qualification) and (

@@ -60,7 +60,7 @@ def parse(q, companies, ai=False):
         for v in items("exclude")
         if v in norm(q) and re.search("不要|排除|不考虑|不想做|去掉|拒绝", q)
     ] or re.findall(r"(?:不要|排除|不考虑|不想做)\s*([^，,。\s]{1,18})", q)
-    text = norm(q)
+    text = re.sub(r"(?:找出|看看|分析)?技能(?:差距|缺口)", " ", norm(q))
     for x in cities + firms + neg + list(RECRUITMENT_TYPES.values()):
         text = text.replace(norm(x), " ")
     text = re.sub(

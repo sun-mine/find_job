@@ -7,8 +7,8 @@
     <title>互联网招聘</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='jobs.css', v='smart261226b') }}">
     <script src="{{ url_for('static', filename='jobs.js', v='smart261226b') }}" defer></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='career.css', v='smart261226b') }}">
-    <script src="{{ url_for('static', filename='career.js', v='recommend1') }}" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='career.css', v='zhifan4') }}">
+    <script src="{{ url_for('static', filename='career.js', v='zhifan4') }}" defer></script>
 </head>
 <body data-logo-url="{{ url_for('static', filename='logos/') }}" data-jobs-url="{{ url_for('jobs') }}" data-companies-url="{{ url_for('companies') }}"
       {% if match_job %}data-match-source="{{ match_job.match_source }}" data-match-job-id="{{ match_job.match_job_id }}"
@@ -16,6 +16,8 @@
     <header class="topbar">
         <div class="page navigation">
             {{ brand() }}
+            {% if config.ZHIFAN_DEMO %}<small>模拟数据</small>{% endif %}
+            {% if config.ZHIFAN_TUNNEL %}<small>已连接业务库</small>{% endif %}
             <nav aria-label="主导航">
                 <a href="#jobs" aria-current="page">找岗位</a>
                 <a href="#recommend">为我推荐</a>

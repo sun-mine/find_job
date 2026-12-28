@@ -1,0 +1,81 @@
+name: zhifan-demo
+x-db: &database
+  MYSQL_DATABASE: zhifan_demo
+  MYSQL_USER: zhifan
+  MYSQL_PASSWORD: ${DEMO_DB_PASSWORD:?run support/demo.py first}
+x-backend: &backend
+  <<: *database
+  MYSQL_HOST: db
+  MYSQL_PORT: "3306"
+  ZHIFAN_TOKEN: ${ZHIFAN_TOKEN:?missing service token}
+x-python: &python
+  image: zhifan-demo-web:local
+  build:
+    context: .
+    dockerfile: app/Dockerfile
+services:
+  db:
+    image: public.ecr.aws/docker/library/mysql:8.0
+    command: ["--log-bin-trust-function-creators=1","--character-set-server=utf8mb4"]
+    environment:
+      <<: *database
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql-jobs:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 --silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  redis:
+    image: public.ecr.aws/docker/library/redis:7-alpine
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","128mb","--maxmemory-policy","allkeys-lru"]
+  init:
+    <<: *python
+    environment:
+      <<: *backend
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?set a demo password}
+    command: ["python","-m","app.demo"]
+    depends_on:
+      db: {condition: service_healthy}
+  rank:
+    image: zhifan-demo-web:local
+    environment: *backend
+    command: ["gunicorn","--bind","0.0.0.0:18082","--workers","2","--threads","2","--no-control-socket","app.rank_service:create_rank_app()"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+  java:
+    build: ./zhifan-server
+    environment:
+      <<: *backend
+      BIND_ADDRESS: 0.0.0.0
+      RANK_URL: http://rank:18082/internal/v1/rank
+      REDIS_HOST: redis
+      CUSTOM_BASE_URL: ${CUSTOM_BASE_URL:-}
+      CUSTOM_API_KEY: ${CUSTOM_API_KEY:-}
+      CUSTOM_MODEL: ${CUSTOM_MODEL:-}
+      CUSTOM_MODELS: ${CUSTOM_MODELS:-}
+      CUSTOM_AUTH_MODE: ${CUSTOM_AUTH_MODE:-bearer}
+    depends_on:
+      rank: {condition: service_started}
+      redis: {condition: service_started}
+    healthcheck:
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:18081/actuator/health"]
+      interval: 4s
+      timeout: 4s
+      retries: 30
+  web:
+    image: zhifan-demo-web:local
+    pull_policy: never
+    environment:
+      <<: *backend
+      SECRET_KEY: ${DEMO_SECRET:?set a session secret}
+      ZHIFAN_URL: http://java:18081
+      ZHIFAN_MODULES: ${ZHIFAN_MODULES:-preferences,recommend,agent,applications,coach,warm}
+      RESUME_DIR: /tmp/resumes
+      ZHIFAN_DEMO: "1"
+    ports: ["127.0.0.1:${DEMO_PORT:-18800}:8000"]
+    depends_on:
+      java: {condition: service_healthy}
+volumes:
+  mysql-jobs:

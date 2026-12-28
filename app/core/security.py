@@ -5,7 +5,7 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
 
-from flask import request, session
+from flask import current_app, request, session
 
 
 LOCAL_ADDRESSES = {"127.0.0.1", "::1"}
@@ -23,7 +23,9 @@ def allowed_transport():
         host = urlsplit(f"//{request.host}").hostname
     except ValueError:
         return False
-    return host in LOCAL_HOSTS and request.remote_addr in LOCAL_ADDRESSES
+    # Both local Docker configurations publish only on loopback. NAT changes remote_addr.
+    local_docker = current_app.config.get("ZHIFAN_DEMO") or current_app.config.get("ZHIFAN_TUNNEL")
+    return host in LOCAL_HOSTS and (request.remote_addr in LOCAL_ADDRESSES or local_docker)
 
 
 def login_client_address():

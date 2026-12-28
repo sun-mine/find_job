@@ -1,4 +1,49 @@
-# 基于大模型的智能招聘搜索推荐平台
+# 职帆 · 智能求职与岗位推荐平台
+
+[交付报告与实测](support/职帆重构交付报告.md) · [Java 分层与 Spring AI](support/职帆Java与SpringAI改造方案.md) · [Java 源码](zhifan-server/src/main/java/com/zhifan/) · [本机演示](http://localhost:18800/#recommend)
+
+## 连接现有求职数据库
+
+浏览器通过 Flask 登录。Spring Boot 使用 Spring MVC 接收内部 API 请求，处理求职偏好、投递、推荐缓存、岗位统计和面试辅导。Python 保留抓取、搜索、匹配和推荐排序。两端共用现有 MySQL 表，Java 禁用自动建表。
+
+Windows 本机使用 Docker Desktop、JDK 21 和 Python。先确认 SSH 已把远端 MySQL 转发到 `127.0.0.1:13306`，并在本地 `app/.env` 配好 `MYSQL_HOST=127.0.0.1`、`MYSQL_PORT=13306`、库名、用户名和密码。然后在仓库根目录执行以下命令。
+
+```powershell
+$env:JAVA_HOME = "$env:USERPROFILE\.jdks\openjdk-21.0.1"
+Push-Location zhifan-server
+.\mvnw.cmd -B clean package
+Pop-Location
+python -m pip install pymysql python-dotenv
+python support/tunnel.py
+```
+
+用已有网站账号打开 [本机真实库入口](http://localhost:18801/login)。[启动脚本](support/tunnel.py) 只读检查表结构，然后启动[独立容器组](compose.tunnel.yaml)。**登录后的推荐回执、偏好保存、投递等操作会写入真实库**。附件目录 `data/resumes` 在本机，未同步远程附件时，请在原网站处理附件。启用模型后，选岗分析会将问题、岗位要点和经授权的技能摘要交给配置的模型服务。
+
+停止本机真实库入口可执行 `docker compose --env-file app/.env --env-file .tunnel.env -f compose.tunnel.yaml down`。SSH 隧道由宿主机单独管理。需要试写或做性能测试时，请使用下面的隔离演示环境。
+
+## 本地启动完整演示
+
+根目录的 Compose 独立启动 Spring Boot、Flask Web、Python 排序进程、MySQL 与 Redis。仅将网页暴露在本机 18800 端口。演示库使用 120 条合成岗位，与下文原平台的历史数据和生产配置隔离。
+
+在仓库根目录用 JDK 21、Python 3 和 Docker Compose 运行以下命令。Windows 示例中的 JDK 路径按实际安装调整。
+
+```powershell
+$env:JAVA_HOME = "$env:USERPROFILE\.jdks\openjdk-21.0.1"
+Push-Location zhifan-server
+.\mvnw.cmd -B package
+Pop-Location
+python support/demo.py --up
+```
+
+打开 [本地演示](http://localhost:18800/)，账号为 `demo`，密码见首次启动生成的本地 `.demo.env` 中的 `DEMO_PASSWORD`。默认使用规则提纲。需要接通项目已有的 Messages 模型时，安装 `python-dotenv` 后执行 `python support/demo.py --up --model`。这只从 `app/.env` 获取模型设置，模拟岗位和用户主动授权的摘要可能发送给对应供应商。
+
+1. 在“为我推荐”里打开“调整推荐偏好”，修改城市后返回。页面复用候选计算，每批展示使用新的回执。
+2. 在“为我推荐”或“智能求职助手”选择 1 至 5 个岗位，点击“分析所选岗位”。匹配摘要需要单独勾选。
+3. 收藏一个岗位，在投递工作台修改进度，确认首次投递时保存的岗位和简历快照。
+
+停止演示用 `docker compose --env-file .demo.env down`，保留数据库卷和对应的密码文件。升级已有 Linux 环境、故障回退和测试命令见[交付报告](support/职帆重构交付报告.md)。下面保留原 Flask 单独运行和历史部署说明。
+
+## 原平台功能与历史评测
 
 [打开平台](https://120.46.160.58/) · [搜索、推荐与简历匹配实测](support/职帆搜索、推荐与简历匹配实测.md) · [检索评测](#检索评测) · [本地运行](#本地运行) · [Docker 发布](#docker-发布) · [运维说明](support/README.md)
 

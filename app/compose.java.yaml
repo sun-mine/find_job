@@ -1,0 +1,50 @@
+# Optional Linux host overlay. Use --env-file app/.env and --env-file .zhifan.env.
+services:
+  web:
+    environment:
+      ZHIFAN_URL: http://127.0.0.1:18081
+      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN:?set a private service token}
+      ZHIFAN_MODULES: ${ZHIFAN_MODULES:-preferences,recommend,agent,applications,coach,warm}
+    depends_on:
+      java: {condition: service_healthy}
+  rank:
+    image: find-job-web:latest
+    network_mode: host
+    environment:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?missing database}
+      MYSQL_USER: ${MYSQL_USER:?missing user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?missing password}
+      JOB_RERANK_URL: http://127.0.0.1:18761/rerank
+      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN}
+    command: ["gunicorn","--bind","127.0.0.1:18082","--workers","2","--threads","2","--no-control-socket","app.rank_service:create_rank_app()"]
+    restart: unless-stopped
+  redis:
+    image: public.ecr.aws/docker/library/redis:7-alpine
+    ports: ["127.0.0.1:16379:6379"]
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","256mb","--maxmemory-policy","allkeys-lru"]
+    restart: unless-stopped
+  java:
+    build: ../zhifan-server
+    network_mode: host
+    environment:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      REDIS_PORT: "16379"
+      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN}
+      CUSTOM_BASE_URL: ${CUSTOM_BASE_URL:-}
+      CUSTOM_API_KEY: ${CUSTOM_API_KEY:-}
+      CUSTOM_MODEL: ${CUSTOM_MODEL:-}
+      CUSTOM_MODELS: ${CUSTOM_MODELS:-}
+      CUSTOM_AUTH_MODE: ${CUSTOM_AUTH_MODE:-bearer}
+    depends_on: [redis,rank]
+    healthcheck:
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:18081/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    restart: unless-stopped

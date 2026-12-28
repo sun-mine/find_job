@@ -121,6 +121,13 @@ def clear():
         abort(400, "请先确认清空简历。")
     if not services.persist(session["user_id"], version, {}):
         return saved_editor(error="简历已在其他页面更改。请核对最新版后再清空。", status=409)
+    from ..core.bridge import enabled, invoke, ServiceError
+    if enabled("recommend"):
+        try:
+            invoke("recommendations/clear", {"user": session["user_id"]}, timeout=1)
+        except ServiceError:
+            # Changed resume version already invalidates any old cache entry.
+            pass
     session.pop("match_after_resume", None)
     flash("已清空简历和附件。")
     return redirect(url_for("resume.view", **requested_match_job()), code=303)

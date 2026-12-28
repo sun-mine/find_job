@@ -17,4 +17,6 @@ dist/
 Thumbs.db
 
 /instance/
+/.work/
+/zhifan-server/target/
 /data/resumes/

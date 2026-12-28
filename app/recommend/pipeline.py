@@ -2,6 +2,8 @@
 
 from collections import Counter
 import math
+from time import perf_counter
+import logging
 from ..catalog import ACTIVE, FIELDS, norm, concepts
 from ..career.services import ranked
 from ..discovery import parse, rerank
@@ -138,7 +140,12 @@ def rank(rows, profile, opts, context, model, search):
     rows.sort(key=lambda d: -d["raw"])
     threshold = opts.get("threshold", 0)
     if threshold:
-        rows = attach_jobs(rows, profile, threshold)[:30]
+        accepted = []
+        for start in range(0, len(rows), 30):
+            accepted.extend(attach_jobs(rows[start:start + 30], profile, threshold))
+            if len(accepted) >= 30:
+                break
+        rows = accepted[:30]
     else:
         rows = attach_jobs(rows[:30], profile, 0)
     # Send only explicit search terms or public skill names, never raw resumes.
@@ -166,13 +173,19 @@ def rank(rows, profile, opts, context, model, search):
     return mmr(top, opts["limit"]), len(rows), len(top), bool(ce)
 
 
-def run_pipeline(user, profile, opts, scene):
+def compute(user, profile, opts, scene):
+    """Compute only. No receipts, including for background and cache fills."""
     search = scene == "search"
+    start = perf_counter()
     version, model = current_model()
     context = portrait(user, profile, opts["keywords"])
+    profiled = perf_counter()
     channels = recall(user, opts, context, model["towers"], search)
     rows = candidates(channels, context, opts, search)
+    recalled = perf_counter()
     final, coarse, fine, rr = rank(rows, profile, opts, context, model, search)
+    logging.getLogger(__name__).info("scene=%s profile_ms=%.1f recall_ms=%.1f rank_ms=%.1f",
+        scene, (profiled-start)*1000, (recalled-profiled)*1000, (perf_counter()-recalled)*1000)
     alternatives = {}
     if final and search:
         for r in query(
@@ -191,10 +204,9 @@ def run_pipeline(user, profile, opts, scene):
         j["alternatives"] = [
             r for i, r in alternatives.get(d["cluster"], {}).items() if i != d["id"]
         ]
-    if user:
-        issue(user, scene, version, final, context["context"])
     return dict(
-        jobs=[d["detail"] for d in final],
+        rows=[{k: d[k] for k in ("detail", "features", "tags")} for d in final],
+        context=context["context"],
         has_resume=has_match_sections(profile),
         rerank=rr,
         pipeline=dict(
@@ -210,7 +222,20 @@ def run_pipeline(user, profile, opts, scene):
     )
 
 
-def recommend_for(user, profile, settings):
+def deliver(user, scene, batch):
+    rows = batch["rows"]
+    if user:
+        issue(user, scene, batch["pipeline"]["model_id"], rows, batch["context"])
+    return dict(jobs=[d["detail"] for d in rows], **{
+        k: batch[k] for k in ("has_resume", "rerank", "pipeline")
+    })
+
+
+def run_pipeline(user, profile, opts, scene):
+    return deliver(user, scene, compute(user, profile, opts, scene))
+
+
+def recommendation_options(profile, settings):
     opts = parse("", [])
     opts.update(
         {k: settings.get(k, []) for k in ("cities", "companies", "types", "skills")}
@@ -222,4 +247,8 @@ def recommend_for(user, profile, settings):
     )
     target = profile.get("personal", {}).get("target_role", "")
     opts["keywords"] = opts["titles"] or ([target] if target else [])
-    return run_pipeline(user, profile, opts, "recommend")
+    return opts
+
+
+def recommend_for(user, profile, settings):
+    return run_pipeline(user, profile, recommendation_options(profile, settings), "recommend")
