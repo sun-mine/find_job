@@ -159,7 +159,17 @@ FIND_JOB_TEST_PORT=13307 FIND_JOB_BROWSER=1 \
 
 ## Docker 发布
 
-以下命令面向已配置的线上服务器，会更新正在运行的 Web 服务。部署到其他环境前，先检查 [打包脚本](app/package_image.py) 中的服务器、远端目录和目标架构。
+线上混合部署使用 [Web 配置](app/compose.yaml) 和 [Java、排序、Redis 叠加配置](app/compose.java.yaml)。服务器保留独立的 `.zhifan.env`，记录内部令牌和三个服务使用的镜像标签。进入服务器 `/caoshutong/project1` 后可以核对状态。
+
+```sh
+docker compose --env-file app/.env --env-file .zhifan.env -f app/compose.yaml -f app/compose.java.yaml ps
+```
+
+混合版本的镜像、健康检查与回退步骤见[交付报告](support/职帆重构交付报告.md)。升级时请一起更新排序和 Web 镜像，保持 Python 接口兼容。
+
+### 历史单服务发布
+
+以下命令仅适用于独立 Flask 部署，会按单服务配置重建 Web 容器并移除 Java 模块开关。当前混合部署请勿直接使用。部署到其他环境前，先检查 [打包脚本](app/package_image.py) 中的服务器、远端目录和目标架构。
 
 ```sh
 python3 app/package_image.py && ssh root@120.46.160.58 'cd /caoshutong/project1 && bash app/deploy_image.sh'
