@@ -4,7 +4,7 @@
 
 ## 连接现有求职数据库
 
-浏览器通过 Flask 登录。Spring Boot 使用 Spring MVC 接收内部 API 请求，处理求职偏好、投递、推荐缓存、岗位统计和面试辅导。Python 保留抓取、搜索、匹配和推荐排序。两端共用现有 MySQL 表，Java 禁用自动建表。
+浏览器直接访问 Spring Boot。Java 负责网站、账号、简历、岗位采集与查询、投递、推荐缓存、用户反馈、Agent 和订阅。Python 负责简历解析、检索与排序、匹配和索引计算。详见[当前服务分工与部署](support/java-deploy.md)。
 
 Windows 本机使用 Docker Desktop、JDK 21 和 Python。先确认 SSH 已把远端 MySQL 转发到 `127.0.0.1:13306`，并在本地 `app/.env` 配好 `MYSQL_HOST=127.0.0.1`、`MYSQL_PORT=13306`、库名、用户名和密码。然后在仓库根目录执行以下命令。
 
@@ -23,7 +23,7 @@ python support/tunnel.py
 
 ## 本地启动完整演示
 
-根目录的 Compose 独立启动 Spring Boot、Flask Web、Python 排序进程、MySQL 与 Redis。仅将网页暴露在本机 18800 端口。演示库使用 120 条合成岗位，与下文原平台的历史数据和生产配置隔离。
+根目录的 Compose 独立启动 Spring Boot、Python 算法进程、MySQL 与 Redis。仅将网页暴露在本机 18800 端口。演示库使用 120 条合成岗位，与下文原平台的历史数据和生产配置隔离。
 
 在仓库根目录用 JDK 21、Python 3 和 Docker Compose 运行以下命令。Windows 示例中的 JDK 路径按实际安装调整。
 
@@ -41,7 +41,11 @@ python support/demo.py --up
 2. 在“为我推荐”或“智能求职助手”选择 1 至 5 个岗位，点击“分析所选岗位”。匹配摘要需要单独勾选。
 3. 收藏一个岗位，在投递工作台修改进度，确认首次投递时保存的岗位和简历快照。
 
-停止演示用 `docker compose --env-file .demo.env down`，保留数据库卷和对应的密码文件。升级已有 Linux 环境、故障回退和测试命令见[交付报告](support/职帆重构交付报告.md)。下面保留原 Flask 单独运行和历史部署说明。
+停止演示用 `docker compose --env-file .demo.env down`，保留数据库卷和对应的密码文件。当前 Linux 部署、测试和回退见[运行说明](support/java-deploy.md)。
+
+<details>
+<summary>历史架构与实测记录（以下旧版启动和发布命令已停用）</summary>
+
 
 ## 原平台功能与历史评测
 
@@ -180,3 +184,5 @@ python3 app/package_image.py && ssh root@120.46.160.58 'cd /caoshutong/project1 
 - Web、采集与索引任务共用 `find-job-web:latest`。服务器单独管理 [Compose 配置](app/compose.yaml)、环境文件、MySQL、简历附件、定时任务与精排模型。镜像上传不会同步这些配置。
 
 定时刷新、质量日志、模型依赖见 [运维文档](support/README.md)。
+
+</details>

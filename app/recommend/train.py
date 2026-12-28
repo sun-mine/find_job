@@ -6,7 +6,7 @@ from datetime import timedelta
 import json
 import math
 from ..core.database import get_db
-from ..portal.repository import query
+from ..core.features import query
 from .models import FEATURES, tree_score, tower_weights, validate
 from .pipeline import rule_score
 
@@ -239,8 +239,7 @@ def report():
 
 
 if __name__ == "__main__":
-    from app import create_app
-    from ..career.repository import init_tables
+    from app.algorithm import offline_app
 
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="cmd", required=True)
@@ -248,9 +247,10 @@ if __name__ == "__main__":
         commands.add_parser(cmd)
     commands.add_parser("activate").add_argument("version", type=int)
     args = parser.parse_args()
-    with create_app({"MYSQL_READ_TIMEOUT": 300}).app_context():
+    with offline_app().app_context():
         try:
             if args.cmd == "init":
+                from ..career.repository import init_tables
                 init_tables()
                 result = {"initialized": True}
             elif args.cmd == "report":

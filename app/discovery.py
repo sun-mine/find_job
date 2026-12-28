@@ -7,9 +7,7 @@ from functools import lru_cache
 from urllib.request import urlopen, Request
 from job_taxonomy import MAINLAND_PLACES, RECRUITMENT_TYPES
 from .catalog import ACTIVE, ELIGIBLE, FIELDS, concepts, vectors, term, CN, tokens, norm
-from .portal.repository import query
-from .matching.llm import redact
-from .coaching.services import ask
+from .core.features import query
 
 
 @lru_cache(maxsize=256)
@@ -27,9 +25,17 @@ def affinity(words):
     return sim
 
 
-def parse(q, companies, ai=False):
+def ask(prompt, data):
+    # Migration test adapter. Only Java supplies hints to the algorithm service.
+    from .coaching.services import ask as legacy_ask
+    return legacy_ask(prompt, data)
+
+
+def parse(q, companies, ai=False, *, hints=None):
     prompt = """解析求职条件，只返回 JSON。tools 是所需操作列表，从 match、gaps、interview、compare 选择，搜索始终执行。limit 为希望的岗位数量，默认10。cities、companies、keywords、exclude 是字符串列表，keywords 仅保留岗位方向和技能，不含城市、企业、学历、时间或投递动作。type 为 intern/campus/social 或空串，days 是最近天数，year 是毕业年份，未指定数字用 0。exclude 仅包含明确排除的关键词。仅从需求原文逐字摘取关键词，禁止扩写。不要添加隐含限制。"""
-    obj = ask(prompt, {"需求": redact(q)}) if ai else {}
+    if ai:  # legacy tests only, production hints come from Java
+        from .matching.llm import redact
+    obj = ask(prompt, {"需求": redact(q)}) if ai else (hints or {})
     if not isinstance(obj, dict):
         obj = {}
 

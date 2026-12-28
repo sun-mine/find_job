@@ -2,6 +2,11 @@
 
 应用和采集源码均在 find_job 仓库中维护。数据库、简历附件、精排模型及环境文件保留在服务器。入口为登录后首页的「智能求职助手」。
 
+当前网站由 Spring Boot 提供，Linux 部署和定时任务请参阅[Java 运行说明](java-deploy.md)。
+
+<details>
+<summary>历史运维记录，旧 Python Web 部署命令已停用</summary>
+
 ## 搜索和评估
 
 - app/discovery.py 解析查询，可按需调用 Qwen。岗位筛选由本地执行。收藏、投递、撤回与简历技能用于调整权重。搜索接口不会提交申请。
@@ -15,3 +20,5 @@
 - find-job-rank.service 仅监听本机 18761。rerank 目录放置 Xenova/bge-reranker-base 的 onnx/model_int8.onnx（重命名为 model.onnx）、tokenizer.json、rank.py 与 Python 3.12 依赖 onnxruntime 1.22.1、tokenizers 0.21.4、numpy 2.2.6。
 - find-job-crawler.timer 逐源调度，失败源重试。标准分页源保存断点，日常仍会全量扫描并更新。find-job-career.timer 先运行 releases/search-261226/index.sh，再刷新站内消息。用 journalctl -u find-job-career.service 查看质量日志。单来源原有至少 20 岗且在招数下降超过 30% 时记录警告。已有在招岗位时拒绝用空索引覆盖。
 - JD 和简历快照从启用后标记投递时开始保存，历史投递无法还原当时版本。提醒依赖站内订阅，截止日期须能从岗位正文识别。
+
+</details>

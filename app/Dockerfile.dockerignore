@@ -37,3 +37,6 @@
 app/dist/
 app/package_image.py
 **/.DS_Store
+
+!support/
+!support/algorithm_bundle.sh

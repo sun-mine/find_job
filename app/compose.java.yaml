@@ -1,74 +1,13 @@
-# Optional Linux host overlay. Use --env-file app/.env and --env-file .zhifan.env.
+# Optional overlay for a release using existing runtime images and a managed Redis.
+# See support/java-deploy.md. Use with app/compose.yaml.
 services:
-  web:
-    environment:
-      ZHIFAN_URL: http://127.0.0.1:18081
-      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN:?set a private service token}
-      ZHIFAN_MODULES: ${ZHIFAN_MODULES:-preferences,recommend,agent,applications,coach,warm}
-    depends_on:
-      java: {condition: service_healthy}
-  rank:
-    image: ${ZHIFAN_RANK_IMAGE:-find-job-web:latest}
-    mem_limit: 192m
-    network_mode: host
-    environment:
-      MYSQL_HOST: 127.0.0.1
-      MYSQL_PORT: "3306"
-      MYSQL_DATABASE: ${MYSQL_DATABASE:?missing database}
-      MYSQL_USER: ${MYSQL_USER:?missing user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?missing password}
-      JOB_RERANK_URL: http://127.0.0.1:18761/rerank
-      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN}
-    command: ["gunicorn","--bind","127.0.0.1:18082","--workers","1","--threads","2","--no-control-socket","app.rank_service:create_rank_app()"]
-    healthcheck:
-      test: ["CMD","python","-c","import http.client as h; c=h.HTTPConnection('127.0.0.1',18082,timeout=2); c.request('POST','/internal/v1/rank'); assert c.getresponse().status==403"]
-      interval: 30s
-      start_period: 15s
-      start_interval: 3s
-      timeout: 4s
-      retries: 3
-    restart: unless-stopped
   redis:
-    image: ${ZHIFAN_REDIS_IMAGE:-public.ecr.aws/docker/library/redis:7-alpine}
-    mem_limit: 80m
-    ports: ["127.0.0.1:16379:6379"]
-    command: ["redis-server","--save","","--appendonly","no","--maxmemory","48mb","--maxmemory-policy","allkeys-lru"]
-    healthcheck:
-      test: ["CMD","redis-cli","ping"]
-      interval: 30s
-      start_period: 10s
-      start_interval: 2s
-      timeout: 3s
-      retries: 3
-    restart: unless-stopped
+    profiles: [bundled-redis]
+  rank:
+    volumes:
+      - ../algorithm:/srv/find-job:ro
   java:
-    image: ${ZHIFAN_JAVA_IMAGE:-find-job-java:latest}
-    mem_limit: 320m
-    network_mode: host
-    environment:
-      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx144m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:MaxDirectMemorySize=24m -XX:ReservedCodeCacheSize=48m"
-      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
-      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
-      MYSQL_HOST: 127.0.0.1
-      MYSQL_PORT: "3306"
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-      REDIS_PORT: "16379"
-      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN}
-      CUSTOM_BASE_URL: ${CUSTOM_BASE_URL:-}
-      CUSTOM_API_KEY: ${CUSTOM_API_KEY:-}
-      CUSTOM_MODEL: ${CUSTOM_MODEL:-}
-      CUSTOM_MODELS: ${CUSTOM_MODELS:-}
-      CUSTOM_AUTH_MODE: ${CUSTOM_AUTH_MODE:-bearer}
-    depends_on:
-      redis: {condition: service_healthy}
+    volumes:
+      - ../app.jar:/srv/app.jar:ro
+    depends_on: !override
       rank: {condition: service_healthy}
-    healthcheck:
-      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:18081/actuator/health"]
-      interval: 30s
-      start_period: 60s
-      start_interval: 4s
-      timeout: 4s
-      retries: 3
-    restart: unless-stopped

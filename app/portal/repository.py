@@ -4,17 +4,7 @@ import re
 from ..core.database import get_db
 from ..matching.rules import ALIASES, terms
 
-VISIBLE_JOBS = "closed_at IS NULL AND city_cn <> '' AND job_category = '技术'"
-
-JOB_FIELDS = """source,source_job_id,title,company,city_cn AS city,recruitment_type,
-                DATE(first_seen_at) AS added_on,closed_at,skill_tags,requirement_tags"""
-
-
-def query(sql, args=()):
-    with get_db().cursor() as cursor:
-        cursor.execute(sql, args)
-        return cursor.fetchall()
-
+from ..core.features import VISIBLE_JOBS, JOB_FIELDS, query, jobs_by_keys
 
 def contains(value):
     escaped = value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
@@ -115,15 +105,6 @@ def job_rows(day=None):
         args = [day, day]
     sql += " ORDER BY first_seen_at DESC, COALESCE(published_at,source_updated_at) DESC, source,source_job_id"
     return query(sql, args)
-
-
-def jobs_by_keys(pairs):
-    if not pairs:
-        return []
-    keys = [key for pair in pairs for key in pair]
-    marks = ",".join(["(%s,%s)"] * len(pairs))
-    return query(f"""SELECT {JOB_FIELDS},requirements,responsibilities FROM recruitment_jobs
-                     WHERE {VISIBLE_JOBS} AND (source,source_job_id) IN ({marks})""", keys)
 
 
 def market_rows():

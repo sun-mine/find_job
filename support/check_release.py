@@ -1,50 +1,64 @@
-"""Run inside the production Web container. No database writes or model requests."""
-import json
-from secrets import randbelow
-from urllib.request import Request, urlopen
+"""Run inside the host-network algorithm container. No user writes or model calls."""
 
-from app import create_app
-from app.core.bridge import invoke
+import json
+import os
+from http.client import HTTPConnection
+from secrets import randbelow, token_hex
+
+from app.algorithm import create_app
 from app.core.database import get_db
-from app.recommend.remote import versions
+
+
+def invoke(path, data=None):
+    conn = HTTPConnection(
+        "127.0.0.1", int(os.getenv("ZHIFAN_PORT", "18091")), timeout=15
+    )
+    try:
+        conn.request(
+            "GET" if data is None else "POST",
+            "/internal/v1/" + path,
+            None if data is None else json.dumps(data),
+            {
+                "Authorization": "Bearer " + os.environ["ZHIFAN_TOKEN"],
+                "Content-Type": "application/json",
+            },
+        )
+        response = conn.getresponse()
+        assert response.status == 200, (path, response.status)
+        return json.load(response)
+    finally:
+        conn.close()
 
 
 def check():
     app = create_app()
-    config = app.config
-    assert not config["ZHIFAN_DEMO"] and config["SECRET_KEY"]
-    assert {"preferences", "recommend", "agent", "applications", "coach", "warm"} <= config["ZHIFAN_MODULES"]
+    assert app.config["ALGORITHM_READ_ONLY"]
+    assert app.test_client().get("/login").status_code == 404
     with app.app_context():
-        db = get_db()
         user = 2_000_000_000 + randbelow(100_000_000)
-        with db.cursor() as cursor:
-            cursor.execute("START TRANSACTION READ ONLY")
+        with get_db().cursor() as cursor:
+            cursor.execute("SELECT @@session.transaction_read_only AS ro")
+            assert cursor.fetchone()["ro"] == 1
             cursor.execute("SELECT 1 FROM users WHERE id=%s", (user,))
             assert not cursor.fetchone(), "Check requires an unused ID"
             cursor.execute("""SELECT COUNT(*) AS total,
                 SUM(closed_at IS NULL AND city_cn <> '' AND job_category='技术') AS activeTechnical
                 FROM recruitment_jobs""")
             counts = cursor.fetchone()
-        version, _ = versions(user)
-        db.rollback()
-        request = Request(config["ZHIFAN_URL"] + "/internal/v1/jobs/summary",
-                          headers={"Authorization": "Bearer " + config["ZHIFAN_TOKEN"]})
-        with urlopen(request, timeout=10) as response:
-            summary = json.load(response)
-        assert summary == counts and summary["activeTechnical"] > 0, (summary, counts)
-        print("Job counts verified", summary, flush=True)
-        # Only compute a candidate batch. Do not issue impressions or use an account.
-        payload = {"user": user, "version": version}
-        try:
-            first = invoke("recommendations", payload, timeout=10)
-            second = invoke("recommendations", payload, timeout=10)
-            assert first["cache"] == "miss" and second["cache"] == "hit"
-            assert first["user"] == second["user"] == user
-            assert first["version"] == second["version"] == version
-            assert first["batch"] == second["batch"] and first["batch"]["rows"]
-            print("Ranking and cache verified", len(first["batch"]["rows"]), "jobs")
-        finally:
-            invoke("recommendations/clear", {"user": user})
+    summary = invoke("jobs/summary")
+    assert summary == counts and summary["activeTechnical"] > 0, (summary, counts)
+    print("Job counts verified", summary)
+    payload = {"user": user, "version": token_hex(32)}
+    try:
+        first = invoke("recommendations", payload)
+        second = invoke("recommendations", payload)
+        assert first["cache"] == "miss" and second["cache"] == "hit"
+        assert first["user"] == second["user"] == user
+        assert first["version"] == second["version"] == payload["version"]
+        assert first["batch"] == second["batch"] and first["batch"]["rows"]
+        print("Ranking and cache verified", len(first["batch"]["rows"]), "jobs")
+    finally:
+        invoke("recommendations/clear", {"user": user})
 
 
 if __name__ == "__main__":

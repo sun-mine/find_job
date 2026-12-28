@@ -4,7 +4,7 @@ import json
 import logging
 import math
 from functools import lru_cache
-from ..portal.repository import query
+from ..core.features import query
 from flask import current_app
 
 FEATURES = [

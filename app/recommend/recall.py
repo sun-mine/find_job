@@ -5,7 +5,7 @@ from collections import Counter
 from ..catalog import concepts, term
 from ..discovery import affinity, filters, text_channels
 from ..matching.rules import resume_evidence
-from ..portal.repository import query
+from ..core.features import query
 from .models import tower_weights
 
 CHANNELS = ("bm25", "bge_m3", "itemcf", "two_tower", "popular")

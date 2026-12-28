@@ -3,7 +3,7 @@ import os
 from werkzeug.security import generate_password_hash
 from job_schema import CREATE_TABLE
 from crawl_jobs import UPSERT_JOB
-from . import create_app
+from .legacy import create_app
 from .accounts.repository import create_account, find_user
 from .catalog import rebuild
 from .core.database import get_db

@@ -7,7 +7,7 @@ from collections import defaultdict
 from functools import lru_cache
 from urllib.parse import urlsplit, parse_qsl, urlencode
 from .matching.rules import ALIASES
-from .portal.repository import query
+from .core.features import query
 from .core.database import get_db
 
 CN = timezone(timedelta(hours=8))
@@ -362,12 +362,12 @@ def rebuild(legacy=None):
 
 
 if __name__ == "__main__":
-    from app import create_app
+    from app.algorithm import offline_app
 
     import argparse
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--import-history")
     args = parser.parse_args()
-    with create_app({"MYSQL_READ_TIMEOUT": 300}).app_context():
+    with offline_app().app_context():
         rebuild(args.import_history)

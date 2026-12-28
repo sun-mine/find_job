@@ -1,39 +1,83 @@
-name: find-job
-
+name: zhifan-main
 services:
-  web:
-    image: find-job-web:latest
+  rank:
     build:
       context: ..
       dockerfile: app/Dockerfile
-      args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    image: ${ZHIFAN_RANK_IMAGE:-zhifan-algorithm:latest}
+    mem_limit: ${RANK_MEMORY:-192m}
     network_mode: host
     environment:
-      JOB_RERANK_URL: "http://127.0.0.1:18761/rerank"
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: "3306"
-    volumes:
-      - type: bind
-        source: ../data/resumes
-        target: /srv/find-job/instance/resumes
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./.env
-        target: /srv/find-job/app/.env
-        read_only: true
-        bind:
-          create_host_path: false
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?missing database}
+      MYSQL_USER: ${MYSQL_USER:?missing user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?missing password}
+      JOB_RERANK_URL: http://127.0.0.1:18761/rerank
+      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN:?set a private service token}
+    command: ["gunicorn","--bind","127.0.0.1:18092","--workers","1","--threads","2","--no-control-socket","app.algorithm:create_app()"]
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=3).close()"
+      test: ["CMD","python","-c","import http.client as h; c=h.HTTPConnection('127.0.0.1',18092,timeout=2); c.request('POST','/internal/v1/rank'); assert c.getresponse().status==403"]
       interval: 30s
-      timeout: 5s
+      start_period: 15s
+      start_interval: 3s
+      timeout: 4s
       retries: 3
+    restart: unless-stopped
+  redis:
+    image: ${ZHIFAN_REDIS_IMAGE:-public.ecr.aws/docker/library/redis:7-alpine}
+    mem_limit: 80m
+    ports: ["127.0.0.1:16379:6379"]
+    command: ["redis-server","--save","","--appendonly","no","--maxmemory","48mb","--maxmemory-policy","allkeys-lru"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 30s
       start_period: 10s
       start_interval: 2s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+  java:
+    build: ../zhifan-server
+    volumes:
+      - type: bind
+        source: ${ZHIFAN_RESUMES:-../data/resumes}
+        target: /srv/resumes
+        bind:
+          create_host_path: false
+    image: ${ZHIFAN_JAVA_IMAGE:-zhifan-java:latest}
+    mem_limit: 384m
+    network_mode: host
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx180m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:MaxDirectMemorySize=24m -XX:ReservedCodeCacheSize=48m"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      ZHIFAN_PORT: "18091"
+      BIND_ADDRESS: 127.0.0.1
+      FORWARD_HEADERS: native
+      SECURE_COOKIE: "true"
+      RESUME_DIR: /srv/resumes
+      RANK_URL: http://127.0.0.1:18092/internal/v1/rank
+      REDIS_PORT: "16379"
+      ZHIFAN_TOKEN: ${ZHIFAN_TOKEN:?set a private service token}
+      CUSTOM_BASE_URL: ${CUSTOM_BASE_URL:-}
+      CUSTOM_API_KEY: ${CUSTOM_API_KEY:-}
+      CUSTOM_MODEL: ${CUSTOM_MODEL:-}
+      CUSTOM_MODELS: ${CUSTOM_MODELS:-}
+      CUSTOM_AUTH_MODE: ${CUSTOM_AUTH_MODE:-bearer}
+    depends_on:
+      redis: {condition: service_healthy}
+      rank: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:18091/actuator/health"]
+      interval: 30s
+      start_period: 60s
+      start_interval: 4s
+      timeout: 4s
+      retries: 3
     restart: unless-stopped

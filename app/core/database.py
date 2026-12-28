@@ -26,6 +26,9 @@ def get_db():
             read_timeout=config.get("MYSQL_READ_TIMEOUT", 10),
             write_timeout=10,
         )
+        if config.get("ALGORITHM_READ_ONLY"):
+            with g.mysql.cursor() as cursor:
+                cursor.execute("SET SESSION TRANSACTION READ ONLY")
     return g.mysql
 
 

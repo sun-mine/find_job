@@ -5,11 +5,10 @@ import math
 from time import perf_counter
 import logging
 from ..catalog import ACTIVE, FIELDS, norm, concepts
-from ..career.services import ranked
+from ..matching.scoring import ranked
 from ..discovery import parse, rerank
 from ..matching.rules import has_match_sections
-from ..portal.repository import query, jobs_by_keys
-from .feedback import issue
+from ..core.features import query, jobs_by_keys
 from .models import current_model, tree_score
 from .recall import CHANNELS, portrait, recall
 
@@ -225,6 +224,7 @@ def compute(user, profile, opts, scene):
 def deliver(user, scene, batch):
     rows = batch["rows"]
     if user:
+        from .feedback import issue
         issue(user, scene, batch["pipeline"]["model_id"], rows, batch["context"])
     return dict(jobs=[d["detail"] for d in rows], **{
         k: batch[k] for k in ("has_resume", "rerank", "pipeline")
