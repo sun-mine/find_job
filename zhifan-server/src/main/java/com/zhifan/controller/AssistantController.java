@@ -20,3 +20,4 @@ public class AssistantController {
     @PostMapping("/coach")
     public Object coach(@Valid @RequestBody CoachRequest input) { return service.coach(input); }
 }
+0
